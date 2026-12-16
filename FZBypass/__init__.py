@@ -90,6 +90,13 @@ class Config:
         if len(parts) == 2:
             return f"http://{raw}"
         return raw
+
+    @classmethod
+    def ban_proxy(cls, proxy_url: str) -> None:
+        """Evict a proxy from the Webshare pool after a flagged/failed challenge."""
+        if proxy_url and cls.WEBSHARE_MANAGER.has_keys():
+            cls.WEBSHARE_MANAGER.ban_proxy(proxy_url)
+
     _channels = conf("AUTH_CHANNELS")
     AUTH_CHANNELS = _channels.split() if isinstance(_channels, str) and _channels else []
 

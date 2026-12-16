@@ -1398,6 +1398,9 @@ async def vikingfile(url: str) -> str:
             peak_data = peak.json()
             token = (peak_data.get("data") or {}).get("token")
             if not peak_data.get("success") or not token:
+                if peak_data.get("error_code") == "challenge_flagged":
+                    from FZBypass import Config as _Cfg
+                    _Cfg.ban_proxy(proxy)
                 raise DDLException(
                     f"VikingFile: Peak solve failed — "
                     f"{peak_data.get('error', peak_data)}"
@@ -1461,6 +1464,11 @@ async def drivehub(url: str) -> str:
             peak_data = peak.json()
             token = (peak_data.get("data") or {}).get("token")
             if not peak_data.get("success") or not token:
+                # If the proxy IP was flagged by Turnstile, evict it so the
+                # next request gets a different proxy from the pool.
+                if peak_data.get("error_code") == "challenge_flagged":
+                    from FZBypass import Config as _Cfg
+                    _Cfg.ban_proxy(proxy)
                 raise DDLException(
                     f"DriveHub: Peak solve failed — "
                     f"{peak_data.get('error', peak_data)}"

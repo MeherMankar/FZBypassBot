@@ -55,6 +55,8 @@ class WebshareManager:
         self._cooldown: Dict[str, float] = {}
         # Consecutive errors: api_key -> int
         self._fail_count: Dict[str, int] = {}
+        # Blacklisted proxy URLs (evicted after a flagged/failed solve)
+        self._blacklisted: set = set()
         # Background thread control
         self._bg_thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
@@ -223,6 +225,30 @@ class WebshareManager:
                 return cached
             return self._fetch_from_api(api_key)
 
+    def ban_proxy(self, proxy_url: str) -> None:
+        """
+        Evict a proxy URL from all cached pools (e.g. after a Turnstile
+        'challenge_flagged' error indicating a bad IP reputation).
+
+        The proxy is added to the blacklist and removed from every API's
+        in-memory pool so it won't be selected again.  The next background
+        refresh may restore a different set of IPs from Webshare.
+        """
+        if not proxy_url:
+            return
+        self._blacklisted.add(proxy_url)
+        with self._lock:
+            for api_key in list(self._proxies_by_api):
+                pool = self._proxies_by_api[api_key]
+                cleaned = [p for p in pool if p != proxy_url]
+                if len(cleaned) != len(pool):
+                    self._proxies_by_api[api_key] = cleaned
+                    LOGGER.info(
+                        f"Webshare: evicted flagged proxy {proxy_url.split('@')[-1]} "
+                        f"from [{_mask_key(api_key)}] pool "
+                        f"({len(cleaned)} remaining)"
+                    )
+
     def get_proxy(self) -> Optional[str]:
         """
         Randomly select one of the configured Webshare APIs, then randomly
@@ -240,6 +266,8 @@ class WebshareManager:
 
         for api_key in candidates:
             proxies = self.get_api_proxies(api_key)
+            # Filter out any proxies that have been flagged as bad
+            proxies = [p for p in proxies if p not in self._blacklisted]
             if proxies:
                 chosen = random.choice(proxies)
                 LOGGER.debug(
@@ -256,6 +284,8 @@ class WebshareManager:
         LOGGER.info(
             f"Refreshing Webshare proxies for {len(self.api_keys)} configured API key(s)..."
         )
+        # Clear blacklist on each refresh — fresh IPs may be clean
+        self._blacklisted.clear()
         for key in self.api_keys:
             try:
                 self.get_api_proxies(key, force_refresh=force)
