@@ -163,7 +163,9 @@ async def direct_link_checker(link, onlylink=False):
         return await nexdrive(link)
     if _has_host_label(domain, "kayoanime"):
         return await kayoanime(link)
-    if _has_host_label(domain, "toonworld4all"):
+    if _has_host_label(domain, "toonworld4all") and not urlparse(link).path.startswith(
+        ("/redirect/", "/verify/")
+    ):
         return await toonworld4all(link)
     if _has_host_label(domain, "skymovieshd"):
         return await skymovieshd(link)
