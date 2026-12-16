@@ -114,11 +114,17 @@ async def gdflix(url: str) -> str | list:
         return output
 
     # ── Single file handler ───────────────────────────────────────────────────
+    # Exclude gdflix-family domains used as self-links or redirect aliases.
+    # GDFlix rotates numbered instances (new4, new11, new12 …) so we match by
+    # label rather than maintaining a static hostname list.
     EXCLUDED_HOSTS = {
-        "new4.gdflix.io", "gdflix.dev", "gdflix.sbs", "goflix.sbs",
         "t.me", "telegram.me", "telegram.dog",
         "cdn2.iconfinder.com", "challenges.cloudflare.com",
     }
+
+    def _is_gdflix_self_link(host: str) -> bool:
+        parts = host.lower().split(".")
+        return "gdflix" in parts or "goflix" in parts
 
     def _sync_get_file() -> str:
         r = c.get(
@@ -156,7 +162,7 @@ async def gdflix(url: str) -> str | list:
         if not href.startswith("http"):
             continue
         host = urlparse(href).hostname or ""
-        if not host or host in EXCLUDED_HOSTS:
+        if not host or _is_gdflix_self_link(host) or host in EXCLUDED_HOSTS:
             continue
         if href in seen:
             continue
