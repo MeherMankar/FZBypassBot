@@ -178,3 +178,5 @@ FZ.*
 !/tests/fixtures/mediafire/
 /tests/fixtures/mediafire/*
 !/tests/fixtures/mediafire/basic.json
+
+.agents
