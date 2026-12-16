@@ -73,7 +73,7 @@ async def gdflix(url: str) -> str | list:
         base = f"{raw.scheme}://{raw.hostname}"
 
         def _sync_get_pack() -> tuple[str, str]:
-            r = c.get(url, impersonate="chrome110", timeout=30)
+            r = c.get(url, impersonate="chrome136", timeout=30)
             return r.text, str(r.url)
 
         try:
@@ -129,7 +129,7 @@ async def gdflix(url: str) -> str | list:
     def _sync_get_file() -> str:
         r = c.get(
             url,
-            impersonate="chrome110",
+            impersonate="chrome136",
             timeout=30,
             allow_redirects=True,
         )
