@@ -1467,7 +1467,7 @@ async def drivehub(url: str) -> str:
                 )
 
             verify = session.post(
-                f"{page.url.rstrip('/')}/ajax.php?ajax=verify-captcha",
+                f"{urlparse(page.url).scheme}://{urlparse(page.url).netloc}/ajax.php?ajax=verify-captcha",
                 json={
                     "token": token,
                     "id": urlparse(page.url).path.rstrip("/").split("/")[-1],
