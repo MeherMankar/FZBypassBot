@@ -77,16 +77,14 @@ def _read_body(handler: BaseHTTPRequestHandler) -> dict | None:
 
 
 def _check_key(handler: BaseHTTPRequestHandler, body: dict) -> bool:
-    """Return True if the request carries a valid API key."""
-    expected = Config.API_KEY
-    if not expected:
-        return False  # API disabled
+    """Return True if the request carries a valid, non-expired API key."""
+    from FZBypass.core.api_keys import validate_key
     provided = (
         handler.headers.get("X-API-Key")
         or handler.headers.get("x-api-key")
         or body.get("api_key", "")
     )
-    return provided == expected
+    return validate_key(provided)
 
 
 def _run_bypass(loop: asyncio.AbstractEventLoop, url: str) -> Any:
@@ -130,11 +128,15 @@ class ApiHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/status":
-            uptime = time.time() - BOT_START
+            from FZBypass.core.api_keys import list_keys as _lk
+            import time as _time
+            all_keys = _lk()
+            active = sum(1 for k in all_keys if k["status"] == "active")
+            uptime = _time.time() - BOT_START
             stats: dict = {
                 "ok": True,
                 "uptime_seconds": round(uptime),
-                "api_enabled": bool(Config.API_KEY),
+                "api_keys": {"total": len(all_keys), "active": active},
             }
             if Config.WEBSHARE_MANAGER.has_keys():
                 ws = Config.WEBSHARE_MANAGER.stats()
@@ -153,11 +155,13 @@ class ApiHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split("?")[0].rstrip("/")
 
-        # API disabled guard
-        if not Config.API_KEY:
+        # API disabled guard — no longer needed; keys are managed via /apikey command
+        # Keep a cheap check: if no keys exist at all, return 403
+        from FZBypass.core.api_keys import list_keys as _lk
+        if not _lk():
             _json_response(self, 403, {
                 "ok": False,
-                "error": "API is disabled — set API_KEY in config to enable it",
+                "error": "No API keys configured — use /apikey new in the bot to create one",
             })
             return
 

@@ -13,6 +13,7 @@ class _BotCommands:
         self.RestartCommand = f"restart{SUFFIX}"
         self.BashCommand = f"bash{SUFFIX}"
         self.ShellCommand = f"shell{SUFFIX}"
+        self.ApiKeyCommand = f"apikey{SUFFIX}"
 
     @property
     def ExecCommands(self):

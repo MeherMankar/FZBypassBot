@@ -180,3 +180,8 @@ FZ.*
 !/tests/fixtures/mediafire/basic.json
 
 .agents
+
+# API key database (runtime file, managed via /apikey bot command)
+api_keys.db
+api_keys.db-shm
+api_keys.db-wal
