@@ -58,6 +58,7 @@ class Config:
     GRABX_API_KEY = conf("GRABX_API_KEY")
     BYPASS_API_URL = conf("BYPASS_API_URL").rstrip("/")
     PEAK_API_KEY = conf("PEAK_API_KEY")  # Peak.fo API key for Turnstile solving
+    API_KEY = conf("API_KEY")            # Secret key for the HTTP bypass API
     # Webshare proxy API manager
     WEBSHARE_MANAGER = webshare
 

@@ -1,8 +1,8 @@
 from FZBypass import Bypass, LOGGER, Config, conf
 from FZBypass.core.commands import BotCommands
+from FZBypass.api import serve_api
 from wzgram import idle
 from wzgram.filters import command, user
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from os import path as ospath, execl
 from asyncio import create_subprocess_exec
 import asyncio
@@ -10,30 +10,33 @@ from sys import executable
 from threading import Thread
 
 
-class Health(BaseHTTPRequestHandler):
-    def _head(self):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain")
-        self.end_headers()
-
-    def do_HEAD(self):
-        self._head()
-
-    def do_GET(self):
-        self._head()
-        self.wfile.write(b"t.me/meherpatil")
-
-    def log_message(self, *args):
-        pass
-
-
 def serve_health():
     port = int(conf("PORT", 8080))
-    try:
-        LOGGER.info(f"Health server listening on port {port}")
-        ThreadingHTTPServer(("0.0.0.0", port), Health).serve_forever()
-    except OSError as e:
-        LOGGER.warning(f"Health server could not bind to port {port}: {e}")
+    # Wait briefly for the event loop to be stored by main()
+    import time as _t
+    for _ in range(20):
+        loop = _api_loop_holder.get("loop")
+        if loop is not None and loop.is_running():
+            break
+        _t.sleep(0.5)
+    else:
+        loop = None
+
+    if loop is None:
+        LOGGER.warning("API server: event loop not ready, using fallback health server")
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _TS
+        class _H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200); self.send_header("Content-Type","text/plain"); self.end_headers()
+                self.wfile.write(b"FZBypassBot OK")
+            def do_HEAD(self):
+                self.send_response(200); self.end_headers()
+            def log_message(self,*a): pass
+        _TS(("0.0.0.0", port), _H).serve_forever()
+        return
+    serve_api(loop, port)
+
+_api_loop_holder: dict = {}
 
 
 @Bypass.on_message(command(BotCommands.RestartCommand) & user(Config.OWNER_ID))
@@ -82,6 +85,9 @@ async def _keep_alive():
 
 
 async def main():
+    # Store the running event loop so the API server thread can schedule
+    # bypass coroutines onto it
+    _api_loop_holder["loop"] = asyncio.get_running_loop()
     Thread(target=serve_health, daemon=True).start()
     asyncio.create_task(_keep_alive())
     Config.WEBSHARE_MANAGER.start_background_refresher()
