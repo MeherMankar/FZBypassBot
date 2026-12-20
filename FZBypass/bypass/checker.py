@@ -119,6 +119,14 @@ async def direct_link_checker(link, onlylink=False):
     ):
         return link
 
+    # MultiUp.io mirror-list pages (workers.dev shim, goflix.sbs, multiup.io)
+    if _has_host_label(domain, "multiup2"):
+        return await multiup(link)
+    if _has_host_label(domain, "goflix") and urlparse(link).path.startswith("/en/mirror/"):
+        return await multiup(link)
+    if _has_host_label(domain, "multiup") and urlparse(link).path.startswith("/en/mirror/"):
+        return await multiup(link)
+
     # Provider sites use rotating subdomains and TLDs. Match their exact
     # hostname labels before legacy domain-specific regular expressions.
     if _has_host_label(domain, "hindianimeszone") and urlparse(link).path.endswith(
