@@ -25,6 +25,7 @@ Usage (unchanged from before)
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any, Mapping
 
 import wreq
@@ -171,7 +172,7 @@ class CloudflareClient:
 
         try:
             async with Client(**client_kwargs) as c:
-                async with c.get(url, headers=req_headers, timeout=float(timeout)) as r:
+                async with c.get(url, headers=req_headers, timeout=timedelta(seconds=float(timeout))) as r:
                     resp = await _to_response(r)
         except (NetworkCloudflareBlock, NetworkConnectionError,
                 NetworkTimeout, NetworkHTTPError, NetworkRateLimited):
@@ -230,7 +231,7 @@ class CloudflareClient:
             async with Client(**client_kwargs) as c:
                 post_kwargs: dict[str, Any] = {
                     "headers": req_headers,
-                    "timeout": float(timeout),
+                    "timeout": timedelta(seconds=float(timeout)),
                 }
                 if body is not None:
                     post_kwargs["body"] = body
@@ -285,7 +286,7 @@ class CloudflareClient:
                 req_fn = getattr(c, m.lower(), None)
                 if req_fn is None:
                     raise NetworkConnectionError(f"wreq: unsupported method {m}")
-                req_kwargs: dict[str, Any] = {"headers": req_headers, "timeout": float(timeout)}
+                req_kwargs: dict[str, Any] = {"headers": req_headers, "timeout": timedelta(seconds=float(timeout))}
                 if data is not None:
                     req_kwargs["body"] = data if isinstance(data, bytes) else str(data).encode()
                 async with req_fn(url, **req_kwargs) as r:

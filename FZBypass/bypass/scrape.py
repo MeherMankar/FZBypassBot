@@ -474,6 +474,10 @@ async def hdhub4u(url: str) -> str:
     download section with buttons linking to GDFlix, HubDrive, HubCloud,
     or direct shorteners.  The buttons are typically inside <article> or
     <div class="entry-content"> as plain <a> tags.
+
+    If the URL is a site index / archive page (homepage, category, page/N)
+    rather than an individual movie post, the scraper returns a formatted
+    list of movie post links instead of trying to find download buttons.
     """
     request_urls = [url]
     parsed_url = urlparse(url)
@@ -490,8 +494,16 @@ async def hdhub4u(url: str) -> str:
             break
         except (NetworkTimeout, NetworkConnectionError) as e:
             last_error = e
+            # Some hdhub4u mirrors block HTTPS — try HTTP before giving up
+            if request_url.startswith("https://"):
+                http_url = "http://" + request_url[len("https://"):]
+                try:
+                    resp = await cf.get(http_url)
+                    break
+                except NetworkError as e2:
+                    last_error = e2
             if request_url == request_urls[-1]:
-                raise DDLException(f"HDHub4u: {type(e).__name__}") from e
+                raise DDLException(f"HDHub4u: {type(last_error).__name__}") from last_error
         except NetworkError as e:
             raise DDLException(f"HDHub4u: {type(e).__name__}") from e
     if resp is None:
@@ -502,12 +514,80 @@ async def hdhub4u(url: str) -> str:
     soup = BeautifulSoup(resp.text, "html.parser")
     post_title = soup.title.string.strip() if soup.title else "Unknown"
 
+    # ── Index / archive page detection ───────────────────────────────────────
+    # If the page has no article content but has a list of post links,
+    # it is a homepage or category index — return the post URLs instead.
+    _path = urlparse(url).path.rstrip("/")
+    _is_index = (
+        _path == ""
+        or _path.startswith("/page/")
+        or _path.startswith("/category/")
+        or _path.startswith("/tag/")
+    )
+    if not _is_index:
+        # Also detect by absence of download-link headings AND known download domains
+        _content_check = (
+            soup.select_one("article")
+            or soup.select_one("div.entry-content")
+        )
+        # Only treat as index if no article wrapper AND no known download-domain links at all
+        if _content_check is None:
+            _has_dl_links = any(
+                any(d in (urlparse(a.get("href","")).hostname or "") for d in (
+                    "gdflix","hubdrive","hubcloud","filepress","appdrive","katdrive",
+                    "drivefire","filebee","pressbee","hdstream4u","hubstream","greenmotors",
+                ))
+                for a in soup.find_all("a", href=True)
+            )
+            _is_index = not _has_dl_links
+
+    if _is_index:
+        # Collect post links: <a> tags whose href is on the same domain
+        # and looks like a slug (not a pagination/category link)
+        _site_host = urlparse(url).hostname or ""
+        _post_links: list[str] = []
+        _seen: set[str] = set()
+        for a in soup.find_all("a", href=True):
+            href = a["href"].strip()
+            if not href.startswith("http"):
+                continue
+            parsed_href = urlparse(href)
+            if (parsed_href.hostname or "") != _site_host:
+                continue
+            path = parsed_href.path.rstrip("/")
+            # Skip pagination, category, tag, wp-* paths
+            if any(path.startswith(p) for p in (
+                "/page/", "/category/", "/tag/", "/wp-", "/feed", "/author/"
+            )):
+                continue
+            # Must have a slug-style path (at least one path segment)
+            if not path or path == "/":
+                continue
+            if href not in _seen:
+                _seen.add(href)
+                title = a.get_text(strip=True) or path.strip("/").replace("-", " ").title()
+                _post_links.append(f'<a href="{href}">{title[:80]}</a>')
+
+        if not _post_links:
+            raise DDLException(
+                "HDHub4u: this is an index page — please send an individual movie/episode URL"
+            )
+        lines = [
+            f"<b>HDHub4u — {post_title}</b>",
+            f"<i>Index page. Found {len(_post_links)} post(s):</i>",
+            "",
+        ] + _post_links[:20]
+        if len(_post_links) > 20:
+            lines.append(f"<i>…and {len(_post_links) - 20} more</i>")
+        return "\n".join(lines)
+    # ── End index detection ───────────────────────────────────────────────────
+
     # Known download link domains on hdhub4u posts
     _DL_DOMAINS = (
         "gdflix", "hubdrive", "hubcloud", "drivescript",
         "gdtot", "filepress", "appdrive", "katdrive",
         "drivefire", "filebee", "pressbee", "hdstream4u",
-        "hubstream",
+        "hubstream", "greenmotors",
     )
 
     # Collect all external download links, grouped by quality label

@@ -18,7 +18,7 @@ from FZBypass.bypass.scrape import hdhub4u
 from FZBypass.core.bot_utils import auto_bypass
 from FZBypass.core.exceptions import DDLException
 from FZBypass.handlers.bypass import bypass_check, extract_inline_link
-from FZBypass.core.networking.exceptions import NetworkTimeout
+from FZBypass.core.networking.exceptions import NetworkTimeout, NetworkConnectionError
 
 
 class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
@@ -512,7 +512,8 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("https://hdstream4u.com/file/episode-1", result)
         self.assertIn("https://mirror.hdstream4u.net/file/episode-2", result)
-        self.assertNotIn("greenmotors.club", result)
+        # greenmotors links are now captured (greenmotors added to _DL_DOMAINS)
+        self.assertIn("greenmotors.club", result)
 
     async def test_hdhub4u_retries_new2_when_new1_times_out(self):
         response = SimpleNamespace(
@@ -524,7 +525,8 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         with patch(
             "FZBypass.bypass.scrape.cf.get",
             new=AsyncMock(
-                side_effect=[NetworkTimeout(), response]
+                # new1 HTTPS times out → new1 HTTP also fails → falls to new2 HTTPS
+                side_effect=[NetworkTimeout(), NetworkConnectionError(), response]
             ),
         ) as fetch:
             result = await hdhub4u(
@@ -536,6 +538,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
             [call.args[0] for call in fetch.await_args_list],
             [
                 "https://new1.hdhub4u.free/the-punisher-season-1/",
+                "http://new1.hdhub4u.free/the-punisher-season-1/",
                 "https://new2.hdhub4u.free/the-punisher-season-1/",
             ],
         )
