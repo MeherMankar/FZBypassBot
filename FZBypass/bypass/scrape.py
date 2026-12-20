@@ -543,13 +543,13 @@ async def hdhub4u(url: str) -> str:
             _is_index = not _has_dl_links
 
     if _is_index:
-        # Collect post links — handles both absolute and relative hrefs
+        # ── Deep-scrape index: resolve each post and return all DDL links ─────
         _site_origin = f"{urlparse(url).scheme}://{_site_host}"
-        _post_links: list[str] = []
+        _post_urls: list[tuple[str, str]] = []  # (href, title)
         _seen: set[str] = set()
+
         for a in soup.find_all("a", href=True):
             href = a["href"].strip()
-            # Normalise relative to absolute
             if href.startswith("/"):
                 href = f"{_site_origin}{href}"
             elif not href.startswith("http"):
@@ -558,31 +558,52 @@ async def hdhub4u(url: str) -> str:
             if (parsed_href.hostname or "") != _site_host:
                 continue
             path = parsed_href.path.rstrip("/")
-            # Skip pagination, category, tag, wp-* paths
             if any(path.startswith(p) for p in (
-                "/page/", "/category/", "/tag/", "/wp-", "/feed", "/author/"
+                "/page/", "/category/", "/tag/", "/wp-", "/feed", "/author/",
+                "/disclaimer", "/how-to", "/join-our", "/request-a", "/HDHub4u",
             )):
                 continue
-            # Must have a slug-style path (at least one path segment)
+            # Skip .apk and static files
+            if any(path.endswith(ext) for ext in (".apk", ".zip", ".exe", ".png", ".jpg")):
+                continue
             if not path or path == "/":
                 continue
             if href not in _seen:
                 _seen.add(href)
                 title = a.get_text(strip=True) or path.strip("/").replace("-", " ").title()
-                _post_links.append(f'<a href="{href}">{title[:80]}</a>')
+                # Only add if title looks like a movie/series (not nav links)
+                if len(title) > 10:
+                    _post_urls.append((href, title[:100]))
 
-        if not _post_links:
+        if not _post_urls:
             raise DDLException(
-                "HDHub4u: this is an index page — please send an individual movie/episode URL"
+                "HDHub4u: index page has no movie/series links"
             )
-        lines = [
-            f"<b>HDHub4u — {post_title}</b>",
-            f"<i>Index page. Found {len(_post_links)} post(s):</i>",
-            "",
-        ] + _post_links[:20]
-        if len(_post_links) > 20:
-            lines.append(f"<i>…and {len(_post_links) - 20} more</i>")
-        return "\n".join(lines)
+
+        # Cap at 20 posts per index scrape to keep output manageable
+        _POST_CAP = 20
+        _capped = _post_urls[:_POST_CAP]
+
+        # Scrape all post pages concurrently
+        async def _scrape_post(post_url: str, post_title: str) -> str:
+            try:
+                return await hdhub4u(post_url)
+            except DDLException as exc:
+                return f"<b>{post_title[:60]}</b>\n<i>Error: {exc}</i>"
+            except Exception as exc:
+                return f"<b>{post_title[:60]}</b>\n<i>Error: {type(exc).__name__}</i>"
+
+        _tasks = [
+            create_task(_scrape_post(href, title))
+            for href, title in _capped
+        ]
+        _results = await gather(*_tasks)
+
+        header = (
+            f"<b>HDHub4u — {post_title}</b>\n"
+            f"<i>Showing {len(_capped)} of {len(_post_urls)} posts</i>\n"
+        )
+        return header + "\n\n━━━━━━━━━━━━━━━\n\n".join(_results)
     # ── End index detection ───────────────────────────────────────────────────
 
     # Known download link domains on hdhub4u posts
