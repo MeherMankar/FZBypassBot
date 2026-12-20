@@ -518,6 +518,7 @@ async def hdhub4u(url: str) -> str:
     # If the page has no article content but has a list of post links,
     # it is a homepage or category index — return the post URLs instead.
     _path = urlparse(url).path.rstrip("/")
+    _site_host = urlparse(url).hostname or ""
     _is_index = (
         _path == ""
         or _path.startswith("/page/")
@@ -542,14 +543,16 @@ async def hdhub4u(url: str) -> str:
             _is_index = not _has_dl_links
 
     if _is_index:
-        # Collect post links: <a> tags whose href is on the same domain
-        # and looks like a slug (not a pagination/category link)
-        _site_host = urlparse(url).hostname or ""
+        # Collect post links — handles both absolute and relative hrefs
+        _site_origin = f"{urlparse(url).scheme}://{_site_host}"
         _post_links: list[str] = []
         _seen: set[str] = set()
         for a in soup.find_all("a", href=True):
             href = a["href"].strip()
-            if not href.startswith("http"):
+            # Normalise relative to absolute
+            if href.startswith("/"):
+                href = f"{_site_origin}{href}"
+            elif not href.startswith("http"):
                 continue
             parsed_href = urlparse(href)
             if (parsed_href.hostname or "") != _site_host:
