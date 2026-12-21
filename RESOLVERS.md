@@ -2,6 +2,22 @@
 
 How each bypass resolver works internally. For live status and supported domains see [README.md](README.md).
 
+## Resolver Code Layout
+
+`FZBypass/bypass/checker.py` remains the URL dispatcher. Implementations are
+organized by site type, with one provider module per resolver:
+
+- `shorteners/` — shortener and redirect resolvers
+- `hosters/` — direct file-host resolvers
+- `ddl_sites/` — Google Drive and other DDL/index resolvers
+- `scrapers/` — movie, mirror, and download-page scrapers
+
+The DDL category is named `ddl_sites/` because `ddl.py` remains as a
+compatibility facade for existing imports. `ddl.py`, `dlinks.py`, and
+`scrape.py` re-export the moved resolvers; shared dependencies and helpers
+remain in the corresponding `_*_runtime.py` modules. README-only sites without
+an implemented resolver do not have placeholder modules.
+
 ---
 
 ## Shorteners

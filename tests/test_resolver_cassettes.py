@@ -36,10 +36,22 @@ from FZBypass.bypass.scrape import (
     hindianimeszone,
 )
 from FZBypass.bypass.dlinks import gdflix
+from FZBypass.bypass.ddl_sites.gdflix import gdflix as provider_gdflix
+from FZBypass.bypass.hosters.mediafire import mediafire as provider_mediafire
+from FZBypass.bypass.scrapers.filmyfly import filmyfly as provider_filmyfly
+from FZBypass.bypass.shorteners.vplink import vplink as provider_vplink
 from FZBypass.core.exceptions import DDLException, ResolverStepError
 from FZBypass.core.networking.exceptions import NetworkCloudflareBlock
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+class TestResolverModuleLayout(unittest.TestCase):
+    def test_legacy_modules_reexport_provider_resolvers(self):
+        self.assertIs(mediafire, provider_mediafire)
+        self.assertIs(gdflix, provider_gdflix)
+        self.assertIs(filmyfly, provider_filmyfly)
+        self.assertIs(vplink, provider_vplink)
 
 
 class TestMediaFireCassette(unittest.IsolatedAsyncioTestCase):
@@ -77,7 +89,7 @@ class TestPixeldrainResolver(unittest.IsolatedAsyncioTestCase):
                 session.get.return_value = response
                 with (
                     patch(
-                        "FZBypass.bypass.ddl.cSession",
+                        "FZBypass.bypass.hosters.pixeldrain.cSession",
                         return_value=session,
                     ) as session_factory,
                     patch(
@@ -109,7 +121,7 @@ class TestPixeldrainResolver(unittest.IsolatedAsyncioTestCase):
         session.get.return_value = response
 
         with (
-            patch("FZBypass.bypass.ddl.cSession", return_value=session),
+            patch("FZBypass.bypass.hosters.pixeldrain.cSession", return_value=session),
             patch("FZBypass.bypass.ddl.Config.next_proxy", return_value=None),
         ):
             result = await pixeldrain("https://pixeldrain.com/l/list-id")
@@ -258,7 +270,7 @@ class TestVplinkResolver(unittest.IsolatedAsyncioTestCase):
             content=f'{{"url":"{dest}"}}'.encode(),
         )
 
-        with patch("FZBypass.bypass.ddl.cSession", return_value=session):
+        with patch("FZBypass.bypass.shorteners.vplink.cSession", return_value=session):
             result = await vplink(short_url)
 
         self.assertEqual(result, dest)
@@ -286,7 +298,7 @@ class TestVplinkResolver(unittest.IsolatedAsyncioTestCase):
             ),
         ]
 
-        with patch("FZBypass.bypass.ddl.cSession", return_value=session):
+        with patch("FZBypass.bypass.shorteners.vplink.cSession", return_value=session):
             result = await vplink(short_url)
 
         self.assertEqual(result, dest)
@@ -312,7 +324,7 @@ class TestGDFlixCassette(unittest.IsolatedAsyncioTestCase):
                 cassette._position += 1
                 return FakeResponse(exchange["response"])
 
-        with patch("FZBypass.bypass.dlinks.cSession", return_value=FakeSession()):
+        with patch("FZBypass.bypass.ddl_sites.gdflix.cSession", return_value=FakeSession()):
             result = await gdflix(cassette.fixture["input_url"])
 
         self.assertIn("Instant DL", result)
@@ -461,7 +473,7 @@ class TestCyberLoomResolver(unittest.IsolatedAsyncioTestCase):
         session = MagicMock()
         session.get.side_effect = [response, final_response]
 
-        with patch("FZBypass.bypass.ddl.Session", return_value=session):
+        with patch("FZBypass.bypass.shorteners.cyberloom.Session", return_value=session):
             result = await cyberloom("https://www.cyberloom.best/l/jZh74nCt")
 
         self.assertEqual(
@@ -1117,7 +1129,7 @@ class TestVikingFileResolver(unittest.IsolatedAsyncioTestCase):
                 "FZBypass.bypass.ddl.Config.next_proxy",
                 return_value="http://proxy.example:8080",
             ),
-            patch("FZBypass.bypass.ddl.Session", FakeSession),
+            patch("FZBypass.bypass.hosters.vikingfile.Session", FakeSession),
         ):
             result = await vikingfile("https://vikingfile.com/f/jYsngeyFfb")
 
@@ -1150,7 +1162,7 @@ class TestExtraLinkResolver(unittest.IsolatedAsyncioTestCase):
                     {"Location": "https://cdn.example/file.zip"},
                 )
 
-        with patch("FZBypass.bypass.ddl.Session", FakeSession):
+        with patch("FZBypass.bypass.hosters.extralink.Session", FakeSession):
             result = await extralink(
                 "https://extralink.cc/file/AbuODpxJSw0n37q"
             )

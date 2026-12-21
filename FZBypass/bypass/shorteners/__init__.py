@@ -1,0 +1,1 @@
+"""Shorteners provider resolvers."""
