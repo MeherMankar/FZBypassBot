@@ -42,6 +42,9 @@ AuthChannels = create(auth_channel)
 async def auto_bypass(_, c, message):
     text = message.text or message.caption or ""
     entities = message.entities or message.caption_entities
+    # Never treat bot command messages as bypass requests
+    if text.startswith("/"):
+        return False
     if (
         Config.AUTO_BYPASS
         and entities
