@@ -6,24 +6,26 @@ scripts can resolve links without going through Telegram.
 
 Endpoints
 ---------
-GET  /              — health check; returns 200 "OK" (keeps Render/Koyeb alive)
+GET  /              — health check; returns 200 "OK"
 GET  /status        — JSON uptime + proxy pool stats
-POST /bypass        — resolve a single URL
-POST /bypass/batch  — resolve multiple URLs concurrently
+POST /bypass        — resolve a single URL to its direct DDL/stream link
+POST /bypass/batch  — resolve multiple URLs concurrently (max 20)
+POST /search        — search index sites by movie/series title, return page URLs
+POST /search-and-bypass — search + resolve DDL links in one call
 
 Authentication
 --------------
-Every POST request must include the API key either as:
+Every POST request must include an API key either as:
   - Header:  X-API-Key: <key>
-  - Body:    {"api_key": "<key>", "url": "..."}
+  - Body:    {"api_key": "<key>", ...}
 
-If API_KEY is not set in config/env the API is disabled (all POSTs → 403).
+Keys are managed via the /apikey bot command.
 
 Request / Response
 ------------------
 POST /bypass
-  Request:  {"url": "https://vplink.in/abc"}         (+ api_key if not in header)
-  Response: {"ok": true,  "result": "https://t.me/..."}
+  Request:  {"url": "https://hdhub4u.cfd/movie-name/"}
+  Response: {"ok": true,  "result": "https://cdn.example.com/file.mp4"}
             {"ok": false, "error": "reason"}
 
 POST /bypass/batch
@@ -33,14 +35,29 @@ POST /bypass/batch
                 {"url": "...", "ok": false, "error": "..."}
              ]}
 
+POST /search
+  Request:  {"title": "Avengers Doomsday", "year": "2026", "type": "movie"}
+  Response: {"ok": true, "hits": [
+                {"url": "https://hdhub4u.cfd/avengers-doomsday-2026/",
+                 "title": "Avengers: Doomsday (2026)", "site": "hdhub4u", "year": "2026"}
+             ]}
+
+POST /search-and-bypass
+  Request:  {"title": "Avengers Doomsday", "year": "2026"}
+  Response: {"ok": true, "results": [
+                {"site": "hdhub4u", "page_url": "...", "title": "...", "year": "...",
+                 "ok": true, "links": ["https://cdn.example.com/file.mp4", ...], "raw": "<html>..."}
+             ]}
+
 Status codes
 ------------
 200  success
 400  bad request (missing / invalid fields)
 401  invalid or missing API key
-403  API disabled (API_KEY not configured)
+403  API disabled (no keys configured)
+404  no search results found
 405  method not allowed
-500  internal bypass error
+500  internal bypass/search error
 """
 from __future__ import annotations
 
@@ -225,6 +242,114 @@ class ApiHandler(BaseHTTPRequestHandler):
                     results.append({"url": url, "ok": True, "result": _serialise(outcome)})
 
             _json_response(self, 200, {"ok": True, "results": results})
+            return
+
+        # ── POST /search ──────────────────────────────────────────────────────
+        # Find movie/series page URLs on index sites by title.
+        # Request:  {"title": "Avengers", "year": "2024", "type": "movie"}
+        # Response: {"ok": true, "hits": [{"url": "...", "title": "...", "site": "...", "year": "..."}]}
+        if path == "/search":
+            title = body.get("title", "").strip()
+            if not title:
+                _json_response(self, 400, {"ok": False, "error": "Missing 'title' field"})
+                return
+            year = str(body.get("year", "")).strip()
+            max_hits = min(int(body.get("max_hits", 5)), 10)
+
+            from FZBypass.bypass.site_search import search_all_sites
+
+            future = asyncio.run_coroutine_threadsafe(
+                search_all_sites(title, year, max_hits=max_hits),
+                loop,
+            )
+            try:
+                hits = future.result(timeout=30)
+            except Exception as e:
+                _json_response(self, 500, {"ok": False, "error": str(e)})
+                return
+
+            _json_response(self, 200, {
+                "ok": True,
+                "hits": [{"url": h.url, "title": h.title, "site": h.site, "year": h.year} for h in hits],
+            })
+            return
+
+        # ── POST /search-and-bypass ───────────────────────────────────────────
+        # Find movie pages AND resolve all download links in one call.
+        # Request:  {"title": "Avengers", "year": "2024"}
+        # Response: {"ok": true, "results": [{"site": "...", "page_url": "...", "links": ["...", "..."]}]}
+        if path == "/search-and-bypass":
+            title = body.get("title", "").strip()
+            if not title:
+                _json_response(self, 400, {"ok": False, "error": "Missing 'title' field"})
+                return
+            year = str(body.get("year", "")).strip()
+
+            from FZBypass.bypass.site_search import search_all_sites
+            from FZBypass.bypass.checker import direct_link_checker
+
+            # Step 1: search all sites
+            search_future = asyncio.run_coroutine_threadsafe(
+                search_all_sites(title, year, max_hits=3),
+                loop,
+            )
+            try:
+                hits = search_future.result(timeout=30)
+            except Exception as e:
+                _json_response(self, 500, {"ok": False, "error": f"Search failed: {e}"})
+                return
+
+            if not hits:
+                _json_response(self, 404, {"ok": False, "error": "No results found on any site"})
+                return
+
+            # Step 2: bypass each hit page concurrently to get DDL links
+            async def _bypass_hit(page_url: str):
+                return await direct_link_checker(page_url)
+
+            async def _bypass_all(page_urls):
+                from asyncio import gather
+                return await gather(*[_bypass_hit(u) for u in page_urls], return_exceptions=True)
+
+            bypass_future = asyncio.run_coroutine_threadsafe(
+                _bypass_all([h.url for h in hits]),
+                loop,
+            )
+            try:
+                bypass_results = bypass_future.result(timeout=90)
+            except Exception as e:
+                _json_response(self, 500, {"ok": False, "error": f"Bypass failed: {e}"})
+                return
+
+            # Step 3: flatten results into a clean list of direct links
+            output = []
+            for hit, bypass_result in zip(hits, bypass_results):
+                if isinstance(bypass_result, Exception):
+                    output.append({
+                        "site": hit.site,
+                        "page_url": hit.url,
+                        "title": hit.title,
+                        "year": hit.year,
+                        "ok": False,
+                        "error": str(bypass_result),
+                        "links": [],
+                    })
+                else:
+                    raw = _serialise(bypass_result)
+                    # Extract plain URLs from the HTML result
+                    import re as _re
+                    links = _re.findall(r'href="(https?://[^"]+)"', raw)
+                    output.append({
+                        "site": hit.site,
+                        "page_url": hit.url,
+                        "title": hit.title,
+                        "year": hit.year,
+                        "ok": True,
+                        "links": links,
+                        "raw": raw,
+                    })
+
+            _json_response(self, 200, {"ok": True, "results": output})
             return
 
         self.send_response(404)
