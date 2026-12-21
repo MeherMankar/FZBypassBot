@@ -6,6 +6,7 @@ cloudscraper-turnstile
 curl_cffi
 httpx
 lxml
+psycopg[binary]>=3.2,<4
 psutil
 requests
 urllib3>=2.0

@@ -285,12 +285,18 @@ Use [pyTele-Loader](https://github.com/SilentDemonSD/pyTele-Loader):
 - `START_CMD`: `bash start.sh`
 
 On Render/Koyeb deploy as a **Web Service** — the bot serves a health page on `$PORT`.
+API keys and site watchers share one database. SQLite is the default; set
+`DATABASE_URL` (or `NEON_DATABASE_URL`) to a Neon PostgreSQL connection string
+to use Neon instead. If using SQLite on an ephemeral host, attach persistent
+storage and set `FZBYPASS_DB_PATH` to a file on that volume (for example,
+`/data/api_keys.db`) to retain data across container replacements.
 
 ### VPS / Docker
 ```bash
 git clone https://github.com/MeherMankar/FZBypassBot && cd FZBypassBot
 docker build . -t fzbypass
-docker run fzbypass
+docker volume create fzbypass-data
+docker run -v fzbypass-data:/data -e FZBYPASS_DB_PATH=/data/api_keys.db fzbypass
 ```
 
 ---
@@ -323,6 +329,8 @@ Copy `sample_config.env` → `config.env` and fill in:
 | `XSRF_TOKEN` | ➖ | sharer.pw cookie |
 | `DIRECT_INDEX` | ➖ | GDrive fast index URL |
 | `PORT` | ➖ | Health server port, default `8080` |
+| `DATABASE_URL` / `NEON_DATABASE_URL` | ➖ | PostgreSQL connection URL (e.g. Neon); when set, use PostgreSQL instead of SQLite |
+| `FZBYPASS_DB_PATH` | ➖ | SQLite database path; use a persistent volume path on ephemeral hosts |
 | `UPSTREAM_REPO` | ➖ | Fork URL for auto-update |
 | `UPSTREAM_BRANCH` | ➖ | Branch for auto-update, default `main` |
 | `GOFILE_WT_SALT` | ➖ | Override gofile.io websiteToken salt if rotated |

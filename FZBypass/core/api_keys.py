@@ -1,5 +1,5 @@
 """
-API key store — SQLite-backed, managed via bot commands.
+API key store — SQLite or PostgreSQL-backed, managed via bot commands.
 
 Each key has:
   - key        : random secret string (fz_<24 url-safe bytes>)
@@ -14,33 +14,49 @@ threads and the asyncio thread can both call these functions safely.
 from __future__ import annotations
 
 import secrets
-import sqlite3
 import threading
 import time
-from pathlib import Path
+from contextlib import closing
 from typing import Optional
 
-_DB_PATH = Path("api_keys.db")
+from FZBypass.core.storage import (
+    connect_database,
+    get_database_path,
+    get_placeholder,
+    uses_postgres,
+)
+
+_DB_PATH = None if uses_postgres() else get_database_path()
+_PLACEHOLDER = get_placeholder()
 _lock = threading.Lock()
 
 
-def _connect() -> sqlite3.Connection:
-    con = sqlite3.connect(_DB_PATH, check_same_thread=False)
-    con.row_factory = sqlite3.Row
-    return con
+def _connect():
+    return connect_database(_DB_PATH)
 
 
 def _init_db() -> None:
-    with _lock, _connect() as con:
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS api_keys (
-                key        TEXT PRIMARY KEY,
-                label      TEXT NOT NULL DEFAULT '',
-                created_at INTEGER NOT NULL,
-                expires_at INTEGER,
-                last_used  INTEGER
-            )
-        """)
+    with _lock, closing(_connect()) as con:
+        if uses_postgres():
+            con.execute("""
+                CREATE TABLE IF NOT EXISTS api_keys (
+                    key        TEXT PRIMARY KEY,
+                    label      TEXT NOT NULL DEFAULT '',
+                    created_at BIGINT NOT NULL,
+                    expires_at BIGINT,
+                    last_used  BIGINT
+                )
+            """)
+        else:
+            con.execute("""
+                CREATE TABLE IF NOT EXISTS api_keys (
+                    key        TEXT PRIMARY KEY,
+                    label      TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    expires_at INTEGER,
+                    last_used  INTEGER
+                )
+            """)
         con.commit()
 
 
@@ -54,9 +70,10 @@ def create_key(label: str, expires_in_days: Optional[int] = None) -> str:
     key = "fz_" + secrets.token_urlsafe(24)
     now = int(time.time())
     expires_at = now + expires_in_days * 86400 if expires_in_days else None
-    with _lock, _connect() as con:
+    with _lock, closing(_connect()) as con:
         con.execute(
-            "INSERT INTO api_keys (key, label, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            "INSERT INTO api_keys (key, label, created_at, expires_at) "
+            f"VALUES ({', '.join([_PLACEHOLDER] * 4)})",
             (key, label.strip(), now, expires_at),
         )
         con.commit()
@@ -65,9 +82,9 @@ def create_key(label: str, expires_in_days: Optional[int] = None) -> str:
 
 def revoke_key(key_or_label: str) -> bool:
     """Delete a key by its key string or label. Returns True if deleted."""
-    with _lock, _connect() as con:
+    with _lock, closing(_connect()) as con:
         cur = con.execute(
-            "DELETE FROM api_keys WHERE key = ? OR label = ?",
+            f"DELETE FROM api_keys WHERE key = {_PLACEHOLDER} OR label = {_PLACEHOLDER}",
             (key_or_label, key_or_label),
         )
         con.commit()
@@ -81,9 +98,10 @@ def extend_key(key_or_label: str, days: int) -> bool:
     Returns True if the key was found and updated.
     """
     now = int(time.time())
-    with _lock, _connect() as con:
+    with _lock, closing(_connect()) as con:
         row = con.execute(
-            "SELECT key, expires_at FROM api_keys WHERE key = ? OR label = ?",
+            "SELECT key, expires_at FROM api_keys "
+            f"WHERE key = {_PLACEHOLDER} OR label = {_PLACEHOLDER}",
             (key_or_label, key_or_label),
         ).fetchone()
         if not row:
@@ -91,7 +109,8 @@ def extend_key(key_or_label: str, days: int) -> bool:
         base = max(now, row["expires_at"] or now)
         new_expiry = base + days * 86400
         con.execute(
-            "UPDATE api_keys SET expires_at = ? WHERE key = ?",
+            f"UPDATE api_keys SET expires_at = {_PLACEHOLDER} "
+            f"WHERE key = {_PLACEHOLDER}",
             (new_expiry, row["key"]),
         )
         con.commit()
@@ -100,9 +119,10 @@ def extend_key(key_or_label: str, days: int) -> bool:
 
 def touch_key(key: str) -> None:
     """Update last_used timestamp — called on each successful API request."""
-    with _lock, _connect() as con:
+    with _lock, closing(_connect()) as con:
         con.execute(
-            "UPDATE api_keys SET last_used = ? WHERE key = ?",
+            f"UPDATE api_keys SET last_used = {_PLACEHOLDER} "
+            f"WHERE key = {_PLACEHOLDER}",
             (int(time.time()), key),
         )
         con.commit()
@@ -117,9 +137,9 @@ def validate_key(key: str) -> bool:
     """
     if not key:
         return False
-    with _lock, _connect() as con:
+    with _lock, closing(_connect()) as con:
         row = con.execute(
-            "SELECT key, expires_at FROM api_keys WHERE key = ?",
+            f"SELECT key, expires_at FROM api_keys WHERE key = {_PLACEHOLDER}",
             (key,),
         ).fetchone()
     if not row:
@@ -133,7 +153,7 @@ def validate_key(key: str) -> bool:
 
 def list_keys() -> list[dict]:
     """Return all keys as a list of dicts (sorted newest first)."""
-    with _lock, _connect() as con:
+    with _lock, closing(_connect()) as con:
         rows = con.execute(
             "SELECT key, label, created_at, expires_at, last_used "
             "FROM api_keys ORDER BY created_at DESC"

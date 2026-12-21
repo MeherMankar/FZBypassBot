@@ -2,7 +2,7 @@
 Site watcher — polls hdhub4u (or any site hdhub4u() can scrape) for new posts
 and auto-bypasses them to a Telegram channel.
 
-Storage: SQLite (same DB as api_keys — appended table so one file, zero deps).
+Storage: shares the configured SQLite or PostgreSQL database with api_keys.
 
 Usage (bot commands, owner only):
     /watch add <site_url> <channel_id> [interval_minutes]
@@ -16,40 +16,64 @@ The poller runs as an asyncio background task started from __main__.main().
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 import threading
 import time
-from pathlib import Path
+from contextlib import closing
 from typing import Optional
 from urllib.parse import urlparse
 from logging import getLogger
 
+from FZBypass.core.storage import (
+    connect_database,
+    get_database_path,
+    get_placeholder,
+    uses_postgres,
+)
+
 LOGGER = getLogger(__name__)
 
-_DB_PATH = Path("api_keys.db")   # reuse same DB file
+_DB_PATH = None if uses_postgres() else get_database_path()
+_PLACEHOLDER = get_placeholder()
 _lock    = threading.Lock()
+
+
+def _connect():
+    return connect_database(_DB_PATH)
 
 
 # ── Schema ─────────────────────────────────────────────────────────────────────
 
 def _init_db() -> None:
-    with _lock, sqlite3.connect(_DB_PATH, check_same_thread=False) as con:
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS site_watchers (
-                id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                site_url     TEXT NOT NULL UNIQUE,
-                channel_id   INTEGER NOT NULL,
-                interval_min INTEGER NOT NULL DEFAULT 10,
-                active       INTEGER NOT NULL DEFAULT 1,
-                added_at     INTEGER NOT NULL,
-                last_checked INTEGER
-            )
-        """)
+    with _lock, closing(_connect()) as con:
+        if uses_postgres():
+            con.execute("""
+                CREATE TABLE IF NOT EXISTS site_watchers (
+                    id           BIGSERIAL PRIMARY KEY,
+                    site_url     TEXT NOT NULL UNIQUE,
+                    channel_id   BIGINT NOT NULL,
+                    interval_min INTEGER NOT NULL DEFAULT 10,
+                    active       INTEGER NOT NULL DEFAULT 1,
+                    added_at     BIGINT NOT NULL,
+                    last_checked BIGINT
+                )
+            """)
+        else:
+            con.execute("""
+                CREATE TABLE IF NOT EXISTS site_watchers (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    site_url     TEXT NOT NULL UNIQUE,
+                    channel_id   INTEGER NOT NULL,
+                    interval_min INTEGER NOT NULL DEFAULT 10,
+                    active       INTEGER NOT NULL DEFAULT 1,
+                    added_at     INTEGER NOT NULL,
+                    last_checked INTEGER
+                )
+            """)
         con.execute("""
             CREATE TABLE IF NOT EXISTS seen_posts (
                 post_url   TEXT PRIMARY KEY,
-                watcher_id INTEGER NOT NULL,
-                seen_at    INTEGER NOT NULL
+                watcher_id BIGINT NOT NULL,
+                seen_at    BIGINT NOT NULL
             )
         """)
         con.commit()
@@ -63,19 +87,23 @@ _init_db()
 def add_watcher(site_url: str, channel_id: int, interval_min: int = 10) -> bool:
     """Add a new watcher. Returns False if already exists (updates instead)."""
     now = int(time.time())
-    with _lock, sqlite3.connect(_DB_PATH, check_same_thread=False) as con:
+    with _lock, closing(_connect()) as con:
         existing = con.execute(
-            "SELECT id FROM site_watchers WHERE site_url = ?", (site_url,)
+            f"SELECT id FROM site_watchers WHERE site_url = {_PLACEHOLDER}",
+            (site_url,),
         ).fetchone()
         if existing:
             con.execute(
-                "UPDATE site_watchers SET channel_id=?, interval_min=?, active=1 WHERE site_url=?",
+                "UPDATE site_watchers SET channel_id="
+                f"{_PLACEHOLDER}, interval_min={_PLACEHOLDER}, active=1 "
+                f"WHERE site_url={_PLACEHOLDER}",
                 (channel_id, interval_min, site_url),
             )
             con.commit()
             return False
         con.execute(
-            "INSERT INTO site_watchers (site_url, channel_id, interval_min, added_at) VALUES (?,?,?,?)",
+            "INSERT INTO site_watchers (site_url, channel_id, interval_min, added_at) "
+            f"VALUES ({', '.join([_PLACEHOLDER] * 4)})",
             (site_url, channel_id, interval_min, now),
         )
         con.commit()
@@ -83,16 +111,20 @@ def add_watcher(site_url: str, channel_id: int, interval_min: int = 10) -> bool:
 
 
 def remove_watcher(site_url: str) -> bool:
-    with _lock, sqlite3.connect(_DB_PATH, check_same_thread=False) as con:
-        cur = con.execute("DELETE FROM site_watchers WHERE site_url=?", (site_url,))
+    with _lock, closing(_connect()) as con:
+        cur = con.execute(
+            f"DELETE FROM site_watchers WHERE site_url={_PLACEHOLDER}",
+            (site_url,),
+        )
         con.commit()
         return cur.rowcount > 0
 
 
 def set_active(site_url: str, active: bool) -> bool:
-    with _lock, sqlite3.connect(_DB_PATH, check_same_thread=False) as con:
+    with _lock, closing(_connect()) as con:
         cur = con.execute(
-            "UPDATE site_watchers SET active=? WHERE site_url=?",
+            f"UPDATE site_watchers SET active={_PLACEHOLDER} "
+            f"WHERE site_url={_PLACEHOLDER}",
             (1 if active else 0, site_url),
         )
         con.commit()
@@ -100,8 +132,7 @@ def set_active(site_url: str, active: bool) -> bool:
 
 
 def list_watchers() -> list[dict]:
-    with _lock, sqlite3.connect(_DB_PATH, check_same_thread=False) as con:
-        con.row_factory = sqlite3.Row
+    with _lock, closing(_connect()) as con:
         rows = con.execute(
             "SELECT * FROM site_watchers ORDER BY added_at DESC"
         ).fetchall()
@@ -109,25 +140,29 @@ def list_watchers() -> list[dict]:
 
 
 def _mark_seen(watcher_id: int, post_url: str) -> None:
-    with _lock, sqlite3.connect(_DB_PATH, check_same_thread=False) as con:
+    with _lock, closing(_connect()) as con:
         con.execute(
-            "INSERT OR IGNORE INTO seen_posts (post_url, watcher_id, seen_at) VALUES (?,?,?)",
+            "INSERT INTO seen_posts (post_url, watcher_id, seen_at) "
+            f"VALUES ({', '.join([_PLACEHOLDER] * 3)}) "
+            "ON CONFLICT (post_url) DO NOTHING",
             (post_url, watcher_id, int(time.time())),
         )
         con.commit()
 
 
 def _is_seen(post_url: str) -> bool:
-    with _lock, sqlite3.connect(_DB_PATH, check_same_thread=False) as con:
+    with _lock, closing(_connect()) as con:
         return con.execute(
-            "SELECT 1 FROM seen_posts WHERE post_url=?", (post_url,)
+            f"SELECT 1 FROM seen_posts WHERE post_url={_PLACEHOLDER}",
+            (post_url,),
         ).fetchone() is not None
 
 
 def _update_last_checked(watcher_id: int) -> None:
-    with _lock, sqlite3.connect(_DB_PATH, check_same_thread=False) as con:
+    with _lock, closing(_connect()) as con:
         con.execute(
-            "UPDATE site_watchers SET last_checked=? WHERE id=?",
+            f"UPDATE site_watchers SET last_checked={_PLACEHOLDER} "
+            f"WHERE id={_PLACEHOLDER}",
             (int(time.time()), watcher_id),
         )
         con.commit()
