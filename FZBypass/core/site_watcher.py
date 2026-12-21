@@ -192,12 +192,23 @@ async def _poll_watcher(watcher: dict, bot) -> None:
     `bot` is the wzgram Client instance.
     """
     from FZBypass.core.networking import cf
-    from FZBypass.bypass.scrape import hdhub4u
+    from FZBypass.bypass.scrape import hdhub4u, extraflix
     from FZBypass.core.exceptions import DDLException
 
     watcher_id = watcher["id"]
     site_url   = watcher["site_url"]
     channel_id = watcher["channel_id"]
+
+    # Pick the right per-post scraper based on the watched site's hostname
+    _host  = urlparse(site_url).hostname or ""
+    _hlabels = _host.split(".")
+    if "extraflix" in _hlabels:
+        _scraper      = extraflix
+        _site_label   = "ExtraFlix"
+    else:
+        # Default: hdhub4u-compatible scraper
+        _scraper      = hdhub4u
+        _site_label   = "HDHub4u"
 
     # Fetch index page
     try:
@@ -221,7 +232,7 @@ async def _poll_watcher(watcher: dict, bot) -> None:
 
     for post_url in new_posts:
         try:
-            result = await hdhub4u(post_url)
+            result = await _scraper(post_url)
         except DDLException as e:
             LOGGER.warning(f"[Watcher] scrape failed for {post_url}: {e}")
             _mark_seen(watcher_id, post_url)   # mark seen anyway to avoid retry loops
@@ -231,7 +242,7 @@ async def _poll_watcher(watcher: dict, bot) -> None:
             continue
 
         # Send to channel — split if over 4096 chars
-        header = f"🆕 <b>New on HDHub4u</b>\n<a href=\"{post_url}\">{post_url}</a>\n\n"
+        header = f"🆕 <b>New on {_site_label}</b>\n<a href=\"{post_url}\">{post_url}</a>\n\n"
         full   = header + result
         chunks = _split_message(full, 4096)
         for chunk in chunks:
