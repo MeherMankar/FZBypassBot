@@ -78,6 +78,7 @@ def is_excep_link(url):
             "4khdhub",
             "get-to",
             "just2earn",
+            "vegamoviez",
         )
     )
 
@@ -376,6 +377,9 @@ async def direct_link_checker(link, onlylink=False):
 
     elif _is_provider_url(link, "extraflix"):
         return await extraflix(link)
+
+    elif _is_provider_url(link, "vegamoviez"):
+        return await vegamoviez(link)
 
     elif _is_provider_url(link, "bollyflix"):
         return await bollyflix(link)

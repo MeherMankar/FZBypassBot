@@ -192,7 +192,7 @@ async def _poll_watcher(watcher: dict, bot) -> None:
     `bot` is the wzgram Client instance.
     """
     from FZBypass.core.networking import cf
-    from FZBypass.bypass.scrape import hdhub4u, extraflix
+    from FZBypass.bypass.scrape import hdhub4u, extraflix, vegamoviez
     from FZBypass.core.exceptions import DDLException
 
     watcher_id = watcher["id"]
@@ -205,6 +205,9 @@ async def _poll_watcher(watcher: dict, bot) -> None:
     if "extraflix" in _hlabels:
         _scraper      = extraflix
         _site_label   = "ExtraFlix"
+    elif "vegamoviez" in _hlabels:
+        _scraper      = vegamoviez
+        _site_label   = "VegaMovieZ"
     else:
         # Default: hdhub4u-compatible scraper
         _scraper      = hdhub4u
