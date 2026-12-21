@@ -1,6 +1,7 @@
 from FZBypass import Bypass, LOGGER, Config, conf
 from FZBypass.core.commands import BotCommands
 from FZBypass.api import serve_api
+from FZBypass.core.site_watcher import run_watcher_loop
 from wzgram import idle
 from wzgram.filters import command, user
 from os import path as ospath, execl
@@ -107,6 +108,7 @@ async def main():
                 raise
     LOGGER.info("FZ Bot Started!")
     await notify_restart()
+    asyncio.create_task(run_watcher_loop(Bypass))
     await idle()
     Config.WEBSHARE_MANAGER.stop_background_refresher()
     await Bypass.stop()
