@@ -223,7 +223,7 @@ async def _wp_scan_pages(
     async def _fetch_page(page: int) -> list[dict]:
         try:
             resp = await cf.get(
-                f"{base_url}&per_page={per_page}&page={page}&orderby=date&order=desc",
+                f"{base_url}per_page={per_page}&page={page}&orderby=date&order=desc",
                 timeout=15,
             )
             if resp.status_code in (400, 404):
