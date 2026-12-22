@@ -348,9 +348,14 @@ def _filmyfly_api_hits(
 
 
 async def search_hdhub4u(title: str, year: str = "") -> list[SearchHit]:
-    """hdhub4u via WP REST API — search param non-functional, scan pages concurrently."""
+    """hdhub4u via WP REST API — concurrent page scan."""
     for host in ("new18.hdhub4u.cl", "hdhub4u.cfd", "hdhub4u.show", "hdhub4u.skin"):
-        hits = await _wp_scan_pages(f"https://{host}/wp-json/wp/v2/posts?", title, year, "hdhub4u")
+        hits = await _wp_scan_pages(
+            f"https://{host}/wp-json/wp/v2/posts?",
+            title, year, "hdhub4u",
+            max_pages=3,       # fewer pages to stay within timeout
+            per_page=100,
+        )
         if hits:
             return hits
     return []
@@ -573,7 +578,7 @@ async def search_all_sites(
     title: str,
     year: str = "",
     max_hits: int = 10,
-    timeout: float = 12.0,
+    timeout: float = 20.0,
 ) -> list[SearchHit]:
     """
     Query all sites concurrently using cf (Chrome136 wreq).
