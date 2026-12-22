@@ -172,71 +172,71 @@ async def _fetch_search(url: str, host: str, query: str, year: str, site_label: 
 
 # ── Per-site search with CONFIRMED search URL formats ─────────────────────────
 
+def _wp_api_hits(posts: list, query: str, year: str, site: str) -> list[SearchHit]:
+    """
+    Extract SearchHit objects from a WP REST API response.
+    Handles both full responses and _fields-filtered responses where title may be missing.
+    Falls back to deriving title from the post URL slug.
+    """
+    hits = []
+    for post in posts:
+        post_url = post.get("link", "")
+        if not post_url:
+            continue
+        # Title may be nested {"rendered": "..."} or absent when _fields filtered it out
+        raw_t = post.get("title", {})
+        if isinstance(raw_t, dict):
+            post_title = re.sub(r"<[^>]+>", "", raw_t.get("rendered", "")).strip()
+        else:
+            post_title = re.sub(r"<[^>]+>", "", str(raw_t)).strip()
+        # Fallback: derive readable title from URL slug
+        if not post_title:
+            slug = post_url.rstrip("/").split("/")[-1]
+            post_title = slug.replace("-", " ").title()
+        # Match on title OR on the URL slug (catches cases where title is unavailable)
+        if _title_matches(query, post_title, year) or _title_matches(query, post_url, year):
+            hits.append(SearchHit(
+                url=post_url,
+                title=post_title,
+                site=site,
+                year=_extract_year(post_title),
+            ))
+    return hits
+
+
 async def search_hdhub4u(title: str, year: str = "") -> list[SearchHit]:
-    """
-    hdhub4u search via WordPress REST API (/wp-json/wp/v2/posts?search=...).
-    The search.html page is a JS SPA with no parseable static HTML.
-    The REST API returns JSON with post slugs + titles — no JS needed.
-    """
+    """hdhub4u via WP REST API — search.html is a JS SPA with no static content."""
+    import json as _j
     q = quote_plus(title)
     for host in ("new18.hdhub4u.cl", "hdhub4u.cfd", "hdhub4u.show", "hdhub4u.skin"):
-        api_url = f"https://{host}/wp-json/wp/v2/posts?search={q}&per_page=10&_fields=link,title"
         try:
-            resp = await cf.get(api_url, timeout=20)
-        except NetworkError:
-            continue
+            resp = await cf.get(
+                f"https://{host}/wp-json/wp/v2/posts?search={q}&per_page=10",
+                timeout=20,
+            )
+            if resp.status_code == 200:
+                hits = _wp_api_hits(_j.loads(resp.text), title, year, "hdhub4u")
+                if hits:
+                    return hits[:10]
         except Exception:
-            continue
-        if resp.status_code != 200:
-            continue
-        try:
-            import json as _j
-            posts = _j.loads(resp.text)
-        except Exception:
-            continue
-        hits = []
-        for post in posts:
-            post_url   = post.get("link", "")
-            raw_title  = post.get("title", {})
-            post_title = raw_title.get("rendered", "") if isinstance(raw_title, dict) else str(raw_title)
-            # Strip HTML tags from rendered title
-            post_title = re.sub(r"<[^>]+>", "", post_title).strip()
-            if not post_url or not post_title:
-                continue
-            if _title_matches(title, post_title, year):
-                hits.append(SearchHit(
-                    url=post_url,
-                    title=post_title,
-                    site="hdhub4u",
-                    year=_extract_year(post_title),
-                ))
-        if hits:
-            return hits[:5]
+            pass
     return []
 
 
 async def search_vegamoviez(title: str, year: str = "") -> list[SearchHit]:
-    """
-    VegaMovieZ search — try WP REST API first, fall back to search.html HTML parse.
-    """
+    """VegaMovieZ via WP REST API with HTML fallback."""
+    import json as _j
     q = quote_plus(title)
     for domain in ("vegamoviez.im", "vegamoviez.cv", "vegamoviez.bar"):
-        # Try REST API first
-        api_url = f"https://{domain}/wp-json/wp/v2/posts?search={q}&per_page=10&_fields=link,title"
         try:
-            resp = await cf.get(api_url, timeout=20)
+            resp = await cf.get(
+                f"https://{domain}/wp-json/wp/v2/posts?search={q}&per_page=10",
+                timeout=20,
+            )
             if resp.status_code == 200:
-                import json as _j
-                posts = _j.loads(resp.text)
-                hits = []
-                for post in posts:
-                    post_url   = post.get("link", "")
-                    raw_title  = post.get("title", {})
-                    post_title = re.sub(r"<[^>]+>", "", raw_title.get("rendered", "") if isinstance(raw_title, dict) else str(raw_title)).strip()
-                    if post_url and post_title and _title_matches(title, post_title, year):
-                        hits.append(SearchHit(url=post_url, title=post_title, site="vegamoviez", year=_extract_year(post_title)))
+                hits = _wp_api_hits(_j.loads(resp.text), title, year, "vegamoviez")
                 if hits:
-                    return hits[:5]
+                    return hits[:10]
         except Exception:
             pass
         # Fallback: HTML search page
@@ -249,7 +249,6 @@ async def search_vegamoviez(title: str, year: str = "") -> list[SearchHit]:
 
 
 async def search_extraflix(title: str, year: str = "") -> list[SearchHit]:
-    # Confirmed: https://e15.extraflix.mobi/search.html?s=lord+of+the+rings&post_type=post
     q = quote_plus(title)
     path = f"/search.html?s={q}&post_type=post"
     for sub in ("e15", "e14", "e13", "e12", "www", ""):
@@ -261,35 +260,21 @@ async def search_extraflix(title: str, year: str = "") -> list[SearchHit]:
 
 
 async def search_filmyfly(title: str, year: str = "") -> list[SearchHit]:
-    """
-    FilmyFly search via WordPress REST API.
-    The /search.html page renders results via JS — not parseable statically.
-    """
+    """FilmyFly via WP REST API — search.html renders via JS."""
+    import json as _j
     q = quote_plus(title)
     for domain in ("filmyfly.ml", "filmyfly.net", "filmyfly.ws", "filmyfly.lol"):
-        api_url = f"https://{domain}/wp-json/wp/v2/posts?search={q}&per_page=10&_fields=link,title"
         try:
-            resp = await cf.get(api_url, timeout=20)
+            resp = await cf.get(
+                f"https://{domain}/wp-json/wp/v2/posts?search={q}&per_page=10",
+                timeout=20,
+            )
+            if resp.status_code == 200:
+                hits = _wp_api_hits(_j.loads(resp.text), title, year, "filmyfly")
+                if hits:
+                    return hits[:10]
         except Exception:
-            continue
-        if resp.status_code != 200:
-            continue
-        try:
-            import json as _j
-            posts = _j.loads(resp.text)
-        except Exception:
-            continue
-        hits = []
-        for post in posts:
-            post_url   = post.get("link", "")
-            raw_title  = post.get("title", {})
-            post_title = re.sub(r"<[^>]+>", "", raw_title.get("rendered", "") if isinstance(raw_title, dict) else str(raw_title)).strip()
-            if not post_url or not post_title:
-                continue
-            if _title_matches(title, post_title, year):
-                hits.append(SearchHit(url=post_url, title=post_title, site="filmyfly", year=_extract_year(post_title)))
-        if hits:
-            return hits[:5]
+            pass
     return []
 
 
