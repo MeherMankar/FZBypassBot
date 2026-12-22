@@ -167,19 +167,73 @@ async def _fetch_search(url: str, host: str, query: str, year: str, site_label: 
 # ── Per-site search with CONFIRMED search URL formats ─────────────────────────
 
 async def search_hdhub4u(title: str, year: str = "") -> list[SearchHit]:
-    # Confirmed: https://new18.hdhub4u.cl/search.html?q=lord+of+the+rings
+    """
+    hdhub4u search via WordPress REST API (/wp-json/wp/v2/posts?search=...).
+    The search.html page is a JS SPA with no parseable static HTML.
+    The REST API returns JSON with post slugs + titles — no JS needed.
+    """
     q = quote_plus(title)
     for host in ("new18.hdhub4u.cl", "hdhub4u.cfd", "hdhub4u.show", "hdhub4u.skin"):
-        hits = await _fetch_search(f"https://{host}/search.html?q={q}", host, title, year, "hdhub4u")
+        api_url = f"https://{host}/wp-json/wp/v2/posts?search={q}&per_page=5&_fields=link,title"
+        try:
+            resp = await cf.get(api_url, timeout=20)
+        except NetworkError:
+            continue
+        except Exception:
+            continue
+        if resp.status_code != 200:
+            continue
+        try:
+            import json as _j
+            posts = _j.loads(resp.text)
+        except Exception:
+            continue
+        hits = []
+        for post in posts:
+            post_url   = post.get("link", "")
+            raw_title  = post.get("title", {})
+            post_title = raw_title.get("rendered", "") if isinstance(raw_title, dict) else str(raw_title)
+            # Strip HTML tags from rendered title
+            post_title = re.sub(r"<[^>]+>", "", post_title).strip()
+            if not post_url or not post_title:
+                continue
+            if _title_matches(title, post_title, year):
+                hits.append(SearchHit(
+                    url=post_url,
+                    title=post_title,
+                    site="hdhub4u",
+                    year=_extract_year(post_title),
+                ))
         if hits:
-            return hits
+            return hits[:5]
     return []
 
 
 async def search_vegamoviez(title: str, year: str = "") -> list[SearchHit]:
-    # Confirmed: https://vegamoviez.im/search.html?q=lord%20of%20the%20rings&page=1
+    """
+    VegaMovieZ search — try WP REST API first, fall back to search.html HTML parse.
+    """
     q = quote_plus(title)
     for domain in ("vegamoviez.im", "vegamoviez.cv", "vegamoviez.bar"):
+        # Try REST API first
+        api_url = f"https://{domain}/wp-json/wp/v2/posts?search={q}&per_page=5&_fields=link,title"
+        try:
+            resp = await cf.get(api_url, timeout=20)
+            if resp.status_code == 200:
+                import json as _j
+                posts = _j.loads(resp.text)
+                hits = []
+                for post in posts:
+                    post_url   = post.get("link", "")
+                    raw_title  = post.get("title", {})
+                    post_title = re.sub(r"<[^>]+>", "", raw_title.get("rendered", "") if isinstance(raw_title, dict) else str(raw_title)).strip()
+                    if post_url and post_title and _title_matches(title, post_title, year):
+                        hits.append(SearchHit(url=post_url, title=post_title, site="vegamoviez", year=_extract_year(post_title)))
+                if hits:
+                    return hits[:5]
+        except Exception:
+            pass
+        # Fallback: HTML search page
         hits = await _fetch_search(
             f"https://{domain}/search.html?q={q}&page=1", domain, title, year, "vegamoviez"
         )
@@ -201,15 +255,35 @@ async def search_extraflix(title: str, year: str = "") -> list[SearchHit]:
 
 
 async def search_filmyfly(title: str, year: str = "") -> list[SearchHit]:
-    # Confirmed: https://filmyfly.ml/search.html?search=lord+of+the+rings
-    # NOTE: filmyfly.immo / filmyfly.army are redirect/portal pages, not the real search engine
+    """
+    FilmyFly search via WordPress REST API.
+    The /search.html page renders results via JS — not parseable statically.
+    """
     q = quote_plus(title)
     for domain in ("filmyfly.ml", "filmyfly.net", "filmyfly.ws", "filmyfly.lol"):
-        hits = await _fetch_search(
-            f"https://{domain}/search.html?search={q}", domain, title, year, "filmyfly"
-        )
+        api_url = f"https://{domain}/wp-json/wp/v2/posts?search={q}&per_page=5&_fields=link,title"
+        try:
+            resp = await cf.get(api_url, timeout=20)
+        except Exception:
+            continue
+        if resp.status_code != 200:
+            continue
+        try:
+            import json as _j
+            posts = _j.loads(resp.text)
+        except Exception:
+            continue
+        hits = []
+        for post in posts:
+            post_url   = post.get("link", "")
+            raw_title  = post.get("title", {})
+            post_title = re.sub(r"<[^>]+>", "", raw_title.get("rendered", "") if isinstance(raw_title, dict) else str(raw_title)).strip()
+            if not post_url or not post_title:
+                continue
+            if _title_matches(title, post_title, year):
+                hits.append(SearchHit(url=post_url, title=post_title, site="filmyfly", year=_extract_year(post_title)))
         if hits:
-            return hits
+            return hits[:5]
     return []
 
 
