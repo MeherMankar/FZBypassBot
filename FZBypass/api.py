@@ -244,6 +244,70 @@ class ApiHandler(BaseHTTPRequestHandler):
             _json_response(self, 200, {"ok": True, "results": results})
             return
 
+        # ── POST /bypass-title ────────────────────────────────────────────────
+        # Construct and bypass a movie page URL directly from title+year.
+        # Faster than /search-and-bypass when you know the title exactly.
+        # Request:  {"title": "Lord of the Rings", "year": "2001"}
+        # Response: {"ok": true, "results": [...]}  (same shape as /search-and-bypass)
+        if path == "/bypass-title":
+            title = body.get("title", "").strip()
+            if not title:
+                _json_response(self, 400, {"ok": False, "error": "Missing 'title' field"})
+                return
+            year = str(body.get("year", "")).strip()
+
+            from FZBypass.bypass.site_search import search_all_sites, _slugify, _candidate_slugs
+            from FZBypass.bypass.checker import direct_link_checker
+
+            # Build candidate URLs across all primary domains
+            slugs = _candidate_slugs(title, year)
+            primary_domains = [
+                "https://hdhub4u.eat",
+                "https://vegamoviez.im",
+                "https://filmyfly.immo",
+                "https://new18.hdhub4u.cl",
+            ]
+            candidate_urls = [
+                f"{base.rstrip('/')}/{slug}/"
+                for base in primary_domains
+                for slug in slugs[:2]  # top 2 slugs per domain
+            ]
+
+            async def _try_all(urls):
+                from asyncio import gather
+                return await gather(
+                    *[direct_link_checker(u) for u in urls],
+                    return_exceptions=True,
+                )
+
+            future = asyncio.run_coroutine_threadsafe(_try_all(candidate_urls), loop)
+            try:
+                outcomes = future.result(timeout=90)
+            except Exception as e:
+                _json_response(self, 500, {"ok": False, "error": str(e)})
+                return
+
+            results = []
+            import re as _re
+            for url, outcome in zip(candidate_urls, outcomes):
+                if isinstance(outcome, Exception):
+                    continue  # skip failures silently
+                raw = _serialise(outcome)
+                links = _re.findall(r'href="(https?://[^"]+)"', raw)
+                if links:
+                    site = url.split("/")[2].split(".")[0]
+                    results.append({
+                        "site": site, "page_url": url, "title": title, "year": year,
+                        "ok": True, "links": links, "raw": raw,
+                    })
+
+            if not results:
+                _json_response(self, 404, {"ok": False, "error": "No sources found for this title"})
+                return
+
+            _json_response(self, 200, {"ok": True, "results": results})
+            return
+
         # ── POST /search ──────────────────────────────────────────────────────
         # Find movie/series page URLs on index sites by title.
         # Request:  {"title": "Avengers", "year": "2024", "type": "movie"}
@@ -263,7 +327,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 loop,
             )
             try:
-                hits = future.result(timeout=30)
+                hits = future.result(timeout=45)
             except Exception as e:
                 _json_response(self, 500, {"ok": False, "error": str(e)})
                 return
@@ -294,7 +358,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 loop,
             )
             try:
-                hits = search_future.result(timeout=30)
+                hits = search_future.result(timeout=50)
             except Exception as e:
                 _json_response(self, 500, {"ok": False, "error": f"Search failed: {e}"})
                 return

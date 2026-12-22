@@ -279,7 +279,7 @@ async def search_all_sites(
     title: str,
     year: str = "",
     max_hits: int = 3,
-    timeout: float = 30.0,
+    timeout: float = 40.0,
 ) -> list[SearchHit]:
     """
     Query all sites concurrently using cf (Chrome136 wreq).
