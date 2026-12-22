@@ -1,10 +1,14 @@
-﻿"""
+"""
 Site search — find movie/series page URLs on supported index sites by title.
 
-CONFIRMED search URL formats (tested live):
-  hdhub4u    : https://new18.hdhub4u.cl/search.html?q=<query>
-  vegamoviez : https://vegamoviez.im/search.html?q=<query>&page=1
-  extraflix  : https://e15.extraflix.mobi/search.html?s=<query>&post_type=post
+CONFIRMED search APIs/URLs (tested live):
+  vegamoviez : https://vegamoviez.im/ts-search.php?q=<query>&page=1 (Typesense JSON)
+  extraflix  : https://e15.extraflix.mobi/api/search.php?q=<query>&page=1 (Typesense JSON)
+  filmyfly   : https://webfind.filmyflydla.space/search?q=<query>&page=1&per_page=20 (JSON)
+  hdhub4u    : https://new18.hdhub4u.cl/wp-json/wp/v2/posts?
+  hdwebmovies: https://hdwebmovies.live/?s=<query>
+  4khdhub    : https://4khdhub.one/?s=<query>
+  bollyflix  : https://bollyflix.gd/?s=<query>
 
 Uses cf client (wreq Chrome136) to bypass Cloudflare on these pages.
 Parses search result HTML for same-domain movie page links.
@@ -12,8 +16,9 @@ Parses search result HTML for same-domain movie page links.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote, quote_plus, urljoin, urlparse
 from typing import NamedTuple
 
 from FZBypass.core.networking import cf
@@ -160,7 +165,10 @@ async def _fetch_search(url: str, host: str, query: str, year: str, site_label: 
     text = resp.text or ""
 
     # Detect Cloudflare challenge page — real content won't have these
-    if len(text) < 2000 and ("just a moment" in text.lower() or "enable javascript" in text.lower()):
+    lowered = text.lower()
+    if (len(text) < 20000 and "just a moment" in lowered) or (
+        len(text) < 2000 and "enable javascript" in lowered
+    ):
         LOGGER.warning(f"[site_search] {site_label} got Cloudflare challenge page ({len(text)} chars)")
         return []
 
@@ -256,6 +264,89 @@ async def _wp_scan_pages(
     return hits[:max_hits]
 
 
+def _typesense_hits(
+    payload: dict,
+    base_url: str,
+    title_keys: tuple[str, ...],
+    url_keys: tuple[str, ...],
+    query: str,
+    year: str,
+    site: str,
+    max_hits: int = 10,
+) -> list[SearchHit]:
+    """Extract SearchHit entries from a Typesense-style JSON search response."""
+    hits: list[SearchHit] = []
+    seen: set[str] = set()
+    for item in payload.get("hits") or []:
+        doc = item.get("document") or {}
+        if not isinstance(doc, dict):
+            continue
+        raw_url = next((str(doc.get(k) or "").strip() for k in url_keys if doc.get(k)), "")
+        if not raw_url:
+            continue
+        post_url = raw_url if raw_url.startswith(("http://", "https://")) else urljoin(base_url, raw_url)
+        raw_title = next((str(doc.get(k) or "").strip() for k in title_keys if doc.get(k)), "")
+        post_title = re.sub(r"<[^>]+>", "", raw_title).strip()
+        if not post_title:
+            slug = urlparse(post_url).path.rstrip("/").split("/")[-1]
+            post_title = slug.replace("-", " ").title()
+        if post_url not in seen and (
+            _title_matches(query, post_title, year) or _title_matches(query, post_url, year)
+        ):
+            seen.add(post_url)
+            hits.append(SearchHit(
+                url=post_url,
+                title=post_title,
+                site=site,
+                year=_extract_year(post_title),
+            ))
+            if len(hits) >= max_hits:
+                break
+    return hits
+
+
+def _filmyfly_slug(title: str) -> str:
+    """Mirror ff_slug() from FilmyFly's search.html frontend."""
+    cleaned = re.sub(r"[()]", "", title or "")
+    cleaned = re.sub(r"[^A-Za-z0-9 ]", "", cleaned)
+    cleaned = re.sub(r"\s+", "-", cleaned).strip("-")
+    return cleaned or "item"
+
+
+def _filmyfly_api_hits(
+    payload: dict,
+    base_url: str,
+    query: str,
+    year: str,
+    max_hits: int = 10,
+) -> list[SearchHit]:
+    """Extract SearchHit entries from FilmyFly's JSON search API."""
+    hits: list[SearchHit] = []
+    seen: set[str] = set()
+    for item in payload.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        item_id = str(item.get("filmyfly") or "").strip()
+        post_title = str(item.get("title") or "").strip()
+        if not item_id or not post_title:
+            continue
+        post_url = (
+            f"{base_url.rstrip('/')}/movie/{quote(item_id, safe='')}/"
+            f"{quote(_filmyfly_slug(post_title), safe='')}.html"
+        )
+        if post_url not in seen and _title_matches(query, post_title, year):
+            seen.add(post_url)
+            hits.append(SearchHit(
+                url=post_url,
+                title=post_title,
+                site="filmyfly",
+                year=_extract_year(post_title) or str(item.get("year") or "").strip(),
+            ))
+            if len(hits) >= max_hits:
+                break
+    return hits
+
+
 async def search_hdhub4u(title: str, year: str = "") -> list[SearchHit]:
     """hdhub4u via WP REST API — search param non-functional, scan pages concurrently."""
     for host in ("new18.hdhub4u.cl", "hdhub4u.cfd", "hdhub4u.show", "hdhub4u.skin"):
@@ -266,14 +357,37 @@ async def search_hdhub4u(title: str, year: str = "") -> list[SearchHit]:
 
 
 async def search_vegamoviez(title: str, year: str = "") -> list[SearchHit]:
-    """VegaMovieZ — WP REST API search param non-functional, scan pages concurrently."""
+    """VegaMovieZ via its Typesense JSON proxy (/ts-search.php)."""
+    from FZBypass import LOGGER
+    q = quote_plus(title)
     for domain in ("vegamoviez.im", "vegamoviez.cv", "vegamoviez.bar"):
-        hits = await _wp_scan_pages(f"https://{domain}/wp-json/wp/v2/posts?", title, year, "vegamoviez")
-        if hits:
-            return hits
-        q = quote_plus(title)
+        base_url = f"https://{domain}"
+        try:
+            resp = await cf.get(
+                f"{base_url}/ts-search.php?q={q}&page=1",
+                headers={"Referer": f"{base_url}/search.html", "Accept": "application/json"},
+                timeout=12,
+            )
+            if resp.status_code == 200:
+                payload = json.loads(resp.text)
+                if isinstance(payload, dict):
+                    hits = _typesense_hits(
+                        payload,
+                        base_url,
+                        ("post_title", "title"),
+                        ("permalink", "url", "link"),
+                        title,
+                        year,
+                        "vegamoviez",
+                    )
+                    LOGGER.info(f"[site_search] vegamoviez /ts-search.php → {len(hits)} hit(s)")
+                    if hits:
+                        return hits
+        except Exception as e:
+            LOGGER.warning(f"[site_search] vegamoviez {domain} ts-search error: {e}")
+
         html_hits = await _fetch_search(
-            f"https://{domain}/search.html?q={q}&page=1", domain, title, year, "vegamoviez"
+            f"{base_url}/search.html?q={q}&page=1", domain, title, year, "vegamoviez", timeout=12
         )
         if html_hits:
             return html_hits
@@ -281,32 +395,97 @@ async def search_vegamoviez(title: str, year: str = "") -> list[SearchHit]:
 
 
 async def search_extraflix(title: str, year: str = "") -> list[SearchHit]:
-    q = quote_plus(title)
-    path = f"/search.html?s={q}&post_type=post"
+    """ExtraFlix via its Typesense JSON proxy (/api/search.php)."""
+    from FZBypass import LOGGER
+    norm_q = quote_plus(_normalise(title) or title)
     for sub in ("e15", "e14", "e13", "e12", "www", ""):
         host = f"{sub + '.' if sub else ''}extraflix.mobi"
-        hits = await _fetch_search(f"https://{host}{path}", host, title, year, "extraflix")
-        if hits:
-            return hits
+        base_url = f"https://{host}"
+        try:
+            resp = await cf.get(
+                f"{base_url}/api/search.php?q={norm_q}&page=1",
+                headers={"Referer": f"{base_url}/search.html", "Accept": "application/json"},
+                timeout=12,
+            )
+            if resp.status_code == 200:
+                payload = json.loads(resp.text)
+                if isinstance(payload, dict):
+                    hits = _typesense_hits(
+                        payload,
+                        base_url,
+                        ("t", "title", "post_title"),
+                        ("u", "url", "permalink"),
+                        title,
+                        year,
+                        "extraflix",
+                    )
+                    LOGGER.info(f"[site_search] extraflix {host} api/search.php → {len(hits)} hit(s)")
+                    if hits:
+                        return hits
+        except Exception as e:
+            LOGGER.warning(f"[site_search] extraflix {host} api error: {e}")
     return []
 
 
+async def _discover_filmyfly_api(base_url: str, query: str) -> str | None:
+    """Extract FilmyFly's current search API origin from its search.html page."""
+    try:
+        resp = await cf.get(f"{base_url}/search.html?search={quote_plus(query)}", timeout=12)
+        if resp.status_code == 200:
+            m = re.search(r'var\s+API\s*=\s*["\'](https?://[^"\']+)["\']', resp.text or "")
+            if m:
+                return m.group(1).rstrip("/")
+    except Exception:
+        pass
+    return None
+
+
 async def search_filmyfly(title: str, year: str = "") -> list[SearchHit]:
-    """FilmyFly via WP REST API — search.html renders via JS."""
-    import json as _j
+    """FilmyFly via its JSON search API (discovered from search.html if needed)."""
+    from FZBypass import LOGGER
     q = quote_plus(title)
+    default_api = "https://webfind.filmyflydla.space"
+    tried_apis: set[str] = set()
+
     for domain in ("filmyfly.ml", "filmyfly.net", "filmyfly.ws", "filmyfly.lol"):
-        try:
-            resp = await cf.get(
-                f"https://{domain}/wp-json/wp/v2/posts?search={q}&per_page=10",
-                timeout=20,
-            )
-            if resp.status_code == 200:
-                hits = _wp_api_hits(_j.loads(resp.text), title, year, "filmyfly")
-                if hits:
-                    return hits[:10]
-        except Exception:
-            pass
+        base_url = f"https://{domain}"
+        api_candidates = [default_api]
+        for api_base in api_candidates:
+            if api_base in tried_apis:
+                continue
+            tried_apis.add(api_base)
+            try:
+                resp = await cf.get(
+                    f"{api_base}/search?q={q}&page=1&per_page=20",
+                    headers={"Referer": f"{base_url}/", "Accept": "application/json"},
+                    timeout=12,
+                )
+                if resp.status_code in (200, 404):
+                    payload = json.loads(resp.text)
+                    if isinstance(payload, dict):
+                        hits = _filmyfly_api_hits(payload, base_url, title, year)
+                        LOGGER.info(f"[site_search] filmyfly {api_base} → {len(hits)} hit(s)")
+                        return hits
+            except Exception as e:
+                LOGGER.warning(f"[site_search] filmyfly {api_base} error: {e}")
+
+        discovered = await _discover_filmyfly_api(base_url, title)
+        if discovered and discovered not in tried_apis:
+            tried_apis.add(discovered)
+            try:
+                resp = await cf.get(
+                    f"{discovered}/search?q={q}&page=1&per_page=20",
+                    headers={"Referer": f"{base_url}/", "Accept": "application/json"},
+                    timeout=12,
+                )
+                if resp.status_code in (200, 404):
+                    payload = json.loads(resp.text)
+                    if isinstance(payload, dict):
+                        hits = _filmyfly_api_hits(payload, base_url, title, year)
+                        LOGGER.info(f"[site_search] filmyfly {discovered} → {len(hits)} hit(s)")
+                        return hits
+            except Exception as e:
+                LOGGER.warning(f"[site_search] filmyfly {discovered} error: {e}")
     return []
 
 
@@ -394,7 +573,7 @@ async def search_all_sites(
     title: str,
     year: str = "",
     max_hits: int = 10,
-    timeout: float = 40.0,
+    timeout: float = 12.0,
 ) -> list[SearchHit]:
     """
     Query all sites concurrently using cf (Chrome136 wreq).
@@ -411,17 +590,34 @@ async def search_all_sites(
             if not t.done():
                 t.cancel()
 
+    per_site_hits: list[list[SearchHit]] = []
+    for task in tasks:
+        if task not in done or task.cancelled():
+            continue
+        try:
+            site_hits = task.result()
+            if site_hits:
+                per_site_hits.append(site_hits)
+        except Exception:
+            pass
+
     combined: list[SearchHit] = []
     seen_urls: set[str] = set()
-
-    for task in done:
-        try:
-            for hit in task.result():
+    idx = 0
+    while len(combined) < max_hits:
+        added = False
+        for site_hits in per_site_hits:
+            if idx < len(site_hits):
+                hit = site_hits[idx]
                 if hit.url not in seen_urls:
                     seen_urls.add(hit.url)
                     combined.append(hit)
-        except Exception:
-            pass
+                    if len(combined) >= max_hits:
+                        break
+                added = True
+        if not added:
+            break
+        idx += 1
 
     if not combined:
         slug_hits = await search_by_slug(title, year)
