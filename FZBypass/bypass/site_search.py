@@ -205,46 +205,72 @@ def _wp_api_hits(posts: list, query: str, year: str, site: str) -> list[SearchHi
 
 
 async def search_hdhub4u(title: str, year: str = "") -> list[SearchHit]:
-    """hdhub4u via WP REST API — search.html is a JS SPA with no static content."""
+    """hdhub4u via WP REST API — search param non-functional, scan pages client-side."""
     import json as _j
-    q = quote_plus(title)
     for host in ("new18.hdhub4u.cl", "hdhub4u.cfd", "hdhub4u.show", "hdhub4u.skin"):
-        try:
-            resp = await cf.get(
-                f"https://{host}/wp-json/wp/v2/posts?search={q}&per_page=10",
-                timeout=20,
-            )
-            if resp.status_code == 200:
-                hits = _wp_api_hits(_j.loads(resp.text), title, year, "hdhub4u")
-                if hits:
-                    return hits[:10]
-        except Exception:
-            pass
+        hits: list[SearchHit] = []
+        for page in range(1, 6):
+            try:
+                resp = await cf.get(
+                    f"https://{host}/wp-json/wp/v2/posts?per_page=100&page={page}&orderby=date&order=desc",
+                    timeout=20,
+                )
+                if resp.status_code in (400, 404):
+                    break
+                if resp.status_code != 200:
+                    break
+                posts = _j.loads(resp.text)
+                if not posts:
+                    break
+                page_hits = _wp_api_hits(posts, title, year, "hdhub4u")
+                hits.extend(h for h in page_hits if h.url not in {x.url for x in hits})
+                if len(hits) >= 10:
+                    break
+            except Exception:
+                break
+        if hits:
+            return hits[:10]
     return []
 
 
 async def search_vegamoviez(title: str, year: str = "") -> list[SearchHit]:
-    """VegaMovieZ via WP REST API with HTML fallback."""
+    """
+    VegaMovieZ — WP REST API search param is non-functional on this site.
+    Scan multiple pages of recent posts and filter client-side by slug.
+    Falls back to HTML search page as well.
+    """
     import json as _j
-    q = quote_plus(title)
     for domain in ("vegamoviez.im", "vegamoviez.cv", "vegamoviez.bar"):
-        try:
-            resp = await cf.get(
-                f"https://{domain}/wp-json/wp/v2/posts?search={q}&per_page=10",
-                timeout=20,
-            )
-            if resp.status_code == 200:
-                hits = _wp_api_hits(_j.loads(resp.text), title, year, "vegamoviez")
-                if hits:
-                    return hits[:10]
-        except Exception:
-            pass
+        hits: list[SearchHit] = []
+        # Scan up to 5 pages (500 posts) filtering by slug client-side
+        for page in range(1, 6):
+            try:
+                resp = await cf.get(
+                    f"https://{domain}/wp-json/wp/v2/posts?per_page=100&page={page}&orderby=date&order=desc",
+                    timeout=20,
+                )
+                if resp.status_code == 400:
+                    break  # no more pages
+                if resp.status_code != 200:
+                    break
+                posts = _j.loads(resp.text)
+                if not posts:
+                    break
+                page_hits = _wp_api_hits(posts, title, year, "vegamoviez")
+                hits.extend(h for h in page_hits if h.url not in {x.url for x in hits})
+                if len(hits) >= 10:
+                    break
+            except Exception:
+                break
+        if hits:
+            return hits[:10]
         # Fallback: HTML search page
-        hits = await _fetch_search(
+        q = quote_plus(title)
+        html_hits = await _fetch_search(
             f"https://{domain}/search.html?q={q}&page=1", domain, title, year, "vegamoviez"
         )
-        if hits:
-            return hits
+        if html_hits:
+            return html_hits
     return []
 
 
