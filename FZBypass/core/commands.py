@@ -15,6 +15,7 @@ class _BotCommands:
         self.ShellCommand = f"shell{SUFFIX}"
         self.ApiKeyCommand = f"apikey{SUFFIX}"
         self.WatchCommand  = f"watch{SUFFIX}"
+        self.SearchCommand = f"search{SUFFIX}"
 
     @property
     def ExecCommands(self):

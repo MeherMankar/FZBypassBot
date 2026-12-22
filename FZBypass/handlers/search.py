@@ -1,0 +1,174 @@
+"""
+/search <movie title> [year]
+
+Searches index sites for a movie or series, then immediately bypasses
+the found page URLs to get download/stream links.
+
+Usage:
+  /search lord of the rings
+  /search lord of the rings 2001
+  /search breaking bad 2008
+
+Owner and AUTH_CHATS only.
+"""
+from __future__ import annotations
+
+import re
+from time import time
+from wzgram.filters import command, user
+
+from FZBypass import Config, Bypass, LOGGER
+from FZBypass.core.commands import BotCommands
+from FZBypass.core.bot_utils import AuthChatsTopics
+from FZBypass.bypass.site_search import search_all_sites
+from FZBypass.bypass.checker import direct_link_checker, is_excep_link
+from FZBypass.core.exceptions import DDLException
+
+
+def _split_title_year(text: str) -> tuple[str, str]:
+    """Extract optional trailing year from query, e.g. 'lord of the rings 2001'."""
+    m = re.search(r"\b((?:19|20)\d{2})\s*$", text.strip())
+    if m:
+        year = m.group(1)
+        title = text[: m.start()].strip()
+        return title, year
+    return text.strip(), ""
+
+
+def _serialise(result) -> str:
+    if isinstance(result, list):
+        return "\n".join(str(r) for r in result)
+    return str(result)
+
+
+@Bypass.on_message(command(BotCommands.SearchCommand) & (user(Config.OWNER_ID) | AuthChatsTopics))
+async def search_cmd(client, message):
+    query = (message.text or "").strip()
+    # Strip the command prefix
+    parts = query.split(None, 1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.reply(
+            f"<b>Usage:</b> <code>/{BotCommands.SearchCommand} &lt;title&gt; [year]</code>\n\n"
+            "<b>Examples:</b>\n"
+            f"  <code>/{BotCommands.SearchCommand} lord of the rings</code>\n"
+            f"  <code>/{BotCommands.SearchCommand} lord of the rings 2001</code>\n"
+            f"  <code>/{BotCommands.SearchCommand} breaking bad 2008</code>",
+            disable_web_page_preview=True,
+        )
+        return
+
+    raw_query = parts[1].strip()
+    title, year = _split_title_year(raw_query)
+
+    if not title:
+        await message.reply("Please provide a movie or series title.")
+        return
+
+    wait_msg = await message.reply(
+        f"🔍 <b>Searching for:</b> <i>{title}</i>{f' ({year})' if year else ''}…",
+        disable_web_page_preview=True,
+    )
+
+    start = time()
+
+    # ── Step 1: Find movie page URLs on index sites ───────────────────────────
+    try:
+        hits = await search_all_sites(title, year, max_hits=3)
+    except Exception as e:
+        LOGGER.error(f"[search] search_all_sites error: {e}")
+        await wait_msg.edit(f"❌ <b>Search failed:</b> {e}")
+        return
+
+    if not hits:
+        await wait_msg.edit(
+            f"❌ <b>No results found</b> for <i>{title}</i>.\n\n"
+            "<i>Try a different spelling or add the release year.</i>"
+        )
+        return
+
+    # ── Step 2: Bypass each found page to get download links ─────────────────
+    await wait_msg.edit(
+        f"⏳ <b>Found {len(hits)} result(s)</b> — resolving download links…",
+        disable_web_page_preview=True,
+    )
+
+    output_parts: list[str] = []
+    total_links = 0
+
+    for hit in hits:
+        try:
+            result = await direct_link_checker(hit.url)
+        except DDLException as e:
+            output_parts.append(
+                f"┏ <b>{hit.site.upper()}</b>\n"
+                f"┃ <a href=\"{hit.url}\">{hit.title[:80]}</a>\n"
+                f"┗ ⚠️ <i>{e}</i>\n"
+            )
+            continue
+        except Exception as e:
+            LOGGER.warning(f"[search] bypass error for {hit.url}: {e}")
+            continue
+
+        serialised = _serialise(result)
+
+        if is_excep_link(hit.url):
+            output_parts.append(
+                f"🔗 <b>{hit.site.upper()} — {hit.title[:60]}</b>\n\n"
+                f"{serialised.lstrip()}\n\n"
+            )
+        elif isinstance(result, list):
+            links_text = ""
+            ui = "┖"
+            for idx, link in reversed(list(enumerate(result, 1))):
+                links_text = f"\n{ui} ✅ <b>{idx}x Link:</b> {link}" + links_text
+                ui = "┠"
+            output_parts.append(
+                f"┏ <b>{hit.site.upper()}</b>\n"
+                f"┃ <a href=\"{hit.url}\">{hit.title[:80]}</a>\n"
+                f"┗ <b>Links</b>{links_text}\n\n"
+            )
+            total_links += len(result)
+        else:
+            output_parts.append(
+                f"┏ <b>{hit.site.upper()}</b>\n"
+                f"┃ <a href=\"{hit.url}\">{hit.title[:80]}</a>\n"
+                f"┗ ✅ <b>Link:</b> {serialised}\n\n"
+            )
+            total_links += 1
+
+    elapsed = time() - start
+
+    if not output_parts:
+        await wait_msg.edit(
+            f"❌ <b>No download links found</b> for <i>{title}</i>.\n\n"
+            "<i>The pages were found but could not be bypassed. Try again later.</i>"
+        )
+        return
+
+    header = f"🎬 <b>Search: {title}</b>{f' ({year})' if year else ''}\n\n"
+    footer = (
+        f"\n━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 <b>{len(hits)} site(s) · {total_links} link(s)</b>  "
+        f"⏱ <code>{elapsed:.1f}s</code>"
+    )
+
+    full = header + "".join(output_parts) + footer
+
+    # Split and send if over 4096 chars
+    await wait_msg.delete()
+    chunks: list[str] = []
+    current = ""
+    for part in [header] + output_parts + [footer]:
+        if len(current) + len(part) > 4000:
+            chunks.append(current.rstrip())
+            current = part
+        else:
+            current += part
+    if current:
+        chunks.append(current.rstrip())
+
+    for i, chunk in enumerate(chunks):
+        if i == 0:
+            await message.reply(chunk, disable_web_page_preview=True)
+        else:
+            await message.reply(chunk, disable_web_page_preview=True)

@@ -12,6 +12,10 @@ HELP = f"""⌬ <b><i>FZ Bypass Bot Help :</i></b>
 ┠ <i>Or reply to any message holding links.</i>
 ┖ <i>Inline :</i> <code>@{{me}} !bp [link]</code>
 
+┎ <b><i>SEARCH :</i></b>
+┠ <b>/{BotCommands.SearchCommand}</b> <code>[title] [year]</code>
+┖ <i>Find & bypass movie/series links from index sites.</i>
+
 ┎ <b><i>GENERAL :</i></b>
 ┠ <b>/{BotCommands.StartCommand}</b> <i>- Bot info</i>
 ┠ <b>/{BotCommands.HelpCommand}</b> <i>- This message</i>
