@@ -1,4 +1,4 @@
-"""
+﻿"""
 Site search — find movie/series page URLs on supported index sites by title.
 
 CONFIRMED search URL formats (tested live):
@@ -148,76 +148,51 @@ async def _fetch_search(url: str, host: str, query: str, year: str, site_label: 
     return [SearchHit(url=h.url, title=h.title, site=site_label, year=h.year) for h in hits]
 
 
-# ── Per-site search ────────────────────────────────────────────────────────────
+
+# ── Per-site search with CONFIRMED search URL formats ─────────────────────────
 
 async def search_hdhub4u(title: str, year: str = "") -> list[SearchHit]:
-    """
-    hdhub4u uses /search.html?q=<query>
-    Confirmed: https://new18.hdhub4u.cl/search.html?q=lord+of+the+rings
-    """
+    # Confirmed: https://new18.hdhub4u.cl/search.html?q=lord+of+the+rings
     q = quote_plus(title)
-    domains = [
-        ("new18.hdhub4u.cl", f"https://new18.hdhub4u.cl/search.html?q={q}"),
-        ("hdhub4u.eat",      f"https://hdhub4u.eat/search.html?q={q}"),
-        ("hdhub4u.cfd",      f"https://hdhub4u.cfd/search.html?q={q}"),
-        ("hdhub4u.show",     f"https://hdhub4u.show/search.html?q={q}"),
-    ]
-    for host, url in domains:
-        hits = await _fetch_search(url, host, title, year, "hdhub4u")
+    for host in ("new18.hdhub4u.cl", "hdhub4u.cfd", "hdhub4u.show", "hdhub4u.skin"):
+        hits = await _fetch_search(f"https://{host}/search.html?q={q}", host, title, year, "hdhub4u")
         if hits:
             return hits
     return []
 
 
 async def search_vegamoviez(title: str, year: str = "") -> list[SearchHit]:
-    """
-    vegamoviez uses /search.html?q=<query>&page=1
-    Confirmed: https://vegamoviez.im/search.html?q=lord%20of%20the%20rings&page=1
-    """
+    # Confirmed: https://vegamoviez.im/search.html?q=lord%20of%20the%20rings&page=1
     q = quote_plus(title)
-    domains = [
-        ("vegamoviez.im",  f"https://vegamoviez.im/search.html?q={q}&page=1"),
-        ("vegamoviez.cv",  f"https://vegamoviez.cv/search.html?q={q}&page=1"),
-        ("vegamoviez.bar", f"https://vegamoviez.bar/search.html?q={q}&page=1"),
-    ]
-    for host, url in domains:
-        hits = await _fetch_search(url, host, title, year, "vegamoviez")
+    for domain in ("vegamoviez.im", "vegamoviez.cv", "vegamoviez.bar"):
+        hits = await _fetch_search(
+            f"https://{domain}/search.html?q={q}&page=1", domain, title, year, "vegamoviez"
+        )
         if hits:
             return hits
     return []
 
 
 async def search_extraflix(title: str, year: str = "") -> list[SearchHit]:
-    """
-    extraflix uses /search.html?s=<query>&post_type=post
-    Confirmed: https://e15.extraflix.mobi/search.html?s=lord+of+the+rings&post_type=post
-    Note: uses a subdomain e<N>.extraflix.mobi — try several
-    """
+    # Confirmed: https://e15.extraflix.mobi/search.html?s=lord+of+the+rings&post_type=post
     q = quote_plus(title)
     path = f"/search.html?s={q}&post_type=post"
-    # Try multiple known subdomains
-    for sub in ("e15", "e14", "e13", "www", ""):
+    for sub in ("e15", "e14", "e13", "e12", "www", ""):
         host = f"{sub + '.' if sub else ''}extraflix.mobi"
-        url = f"https://{host}{path}"
-        hits = await _fetch_search(url, host, title, year, "extraflix")
+        hits = await _fetch_search(f"https://{host}{path}", host, title, year, "extraflix")
         if hits:
             return hits
-    # Also try extraflix.in
-    hits = await _fetch_search(f"https://extraflix.in{path}", "extraflix.in", title, year, "extraflix")
-    if hits:
-        return hits
     return []
 
 
 async def search_filmyfly(title: str, year: str = "") -> list[SearchHit]:
+    # Confirmed: https://filmyfly.ml/search.html?search=lord+of+the+rings
+    # NOTE: filmyfly.immo / filmyfly.army are redirect/portal pages, not the real search engine
     q = quote_plus(title)
-    domains = [
-        ("filmyfly.immo", f"https://filmyfly.immo/?s={q}"),
-        ("filmyfly.army", f"https://filmyfly.army/?s={q}"),
-        ("filmyfly.io",   f"https://filmyfly.io/?s={q}"),
-    ]
-    for host, url in domains:
-        hits = await _fetch_search(url, host, title, year, "filmyfly")
+    for domain in ("filmyfly.ml", "filmyfly.net", "filmyfly.ws", "filmyfly.lol"):
+        hits = await _fetch_search(
+            f"https://{domain}/search.html?search={q}", domain, title, year, "filmyfly"
+        )
         if hits:
             return hits
     return []
@@ -253,7 +228,6 @@ async def search_bollyflix(title: str, year: str = "") -> list[SearchHit]:
 # ── Slug probing fallback ─────────────────────────────────────────────────────
 
 async def _probe_slug(base_url: str, slug: str, site_label: str, title: str, year: str) -> SearchHit | None:
-    """HEAD-probe a candidate slug URL and return a hit if the page exists."""
     url = f"{base_url.rstrip('/')}/{slug}/"
     try:
         resp = await cf.get(url, timeout=12)
@@ -270,13 +244,10 @@ async def _probe_slug(base_url: str, slug: str, site_label: str, title: str, yea
 
 
 async def search_by_slug(title: str, year: str = "") -> list[SearchHit]:
-    """Fallback: construct WordPress-style slugs and probe primary domains."""
     slugs = _candidate_slugs(title, year)
     domains = [
-        ("hdhub4u",    "https://hdhub4u.eat"),
         ("hdhub4u",    "https://new18.hdhub4u.cl"),
         ("vegamoviez", "https://vegamoviez.im"),
-        ("filmyfly",   "https://filmyfly.immo"),
     ]
     tasks = [
         _probe_slug(base, slug, label, title, year)
@@ -340,7 +311,6 @@ async def search_all_sites(
         except Exception:
             pass
 
-    # Fallback to slug probing if search pages returned nothing
     if not combined:
         slug_hits = await search_by_slug(title, year)
         for hit in slug_hits:
