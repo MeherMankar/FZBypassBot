@@ -219,6 +219,49 @@ def _extract_post_urls(html: str, site_url: str) -> list[str]:
     return urls
 
 
+# ── Link resolver ──────────────────────────────────────────────────────────────
+
+async def _resolve_intermediate_links(result: str) -> str:
+    """
+    Walk the scraper output HTML, find every href="https://..." URL,
+    and replace intermediate shortener/DDL links (greenmotors, nexdrive,
+    gdflix, hubcloud, etc.) with their final resolved CDN URL.
+
+    Links that fail to resolve are left unchanged.
+    """
+    import re
+    from FZBypass.bypass.checker import direct_link_checker
+    from FZBypass.core.exceptions import DDLException
+
+    # Extract all unique hrefs from the result
+    hrefs = list(dict.fromkeys(re.findall(r'href="(https?://[^"]+)"', result)))
+    if not hrefs:
+        return result
+
+    # Resolve concurrently, capture exceptions
+    async def _try_resolve(url: str):
+        try:
+            resolved = await direct_link_checker(url)
+            # Only use plain string results (not formatted HTML from scrapers)
+            if isinstance(resolved, str) and not resolved.startswith("<"):
+                return url, resolved
+        except Exception:
+            pass
+        return url, None
+
+    tasks = [_try_resolve(h) for h in hrefs]
+    outcomes = await asyncio.gather(*tasks)
+
+    # Replace in result HTML — longest URLs first to avoid partial matches
+    for orig, resolved in sorted(outcomes, key=lambda x: -len(x[0])):
+        if resolved and orig != resolved:
+            result = result.replace(f'href="{orig}"', f'href="{resolved}"')
+            # Also update the visible link text if it matches the original URL
+            result = result.replace(f'>{orig}<', f'>{resolved}<')
+
+    return result
+
+
 # ── Core poll logic ────────────────────────────────────────────────────────────
 
 async def _poll_watcher(watcher: dict, bot) -> None:
@@ -278,6 +321,9 @@ async def _poll_watcher(watcher: dict, bot) -> None:
         except Exception as e:
             LOGGER.warning(f"[Watcher] unexpected error for {post_url}: {e}")
             continue
+
+        # Resolve intermediate links (greenmotors, nexdrive, etc.) to final CDN URLs
+        result = await _resolve_intermediate_links(result)
 
         # Send to channel — split if over 4096 chars
         header = f"🆕 <b>New on {_site_label}</b>\n<a href=\"{post_url}\">{post_url}</a>\n\n"
