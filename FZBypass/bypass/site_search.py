@@ -1,14 +1,19 @@
 """
 Site search — find movie/series page URLs on supported index sites by title.
 
-Uses FZBypassBot's existing cf client (curl_cffi Chrome impersonation) to
-bypass Cloudflare protection that blocks plain HTTP clients.
+STRATEGY
+--------
+Most movie sites use predictable WordPress slug patterns:
+  /the-lord-of-the-rings-the-fellowship-of-the-ring-2001/
 
-Each search function probes multiple known domains for the site (they rotate
-frequently) and uses the site's native search format.
+We construct candidate slugs from the title+year, probe each site's known
+domains with a HEAD request (via cf client for Cloudflare bypass), and
+return the first URL that responds with 200.
 
-search_all_sites() queries all sites concurrently and returns up to max_hits
-deduplicated results.
+This avoids scraping JS-rendered search result pages entirely.
+
+Fallback: if slug probing fails, try the site's search page and parse any
+same-domain links with matching title.
 """
 from __future__ import annotations
 
@@ -18,23 +23,51 @@ from urllib.parse import quote_plus, urlparse
 from typing import NamedTuple
 
 from FZBypass.core.networking import cf
+from FZBypass.core.networking.exceptions import NetworkError
 
 
 class SearchHit(NamedTuple):
-    url: str          # movie page URL on the index site
-    title: str        # title as shown on the site
-    site: str         # site label e.g. "hdhub4u"
-    year: str         # year string extracted from title, may be empty
+    url: str
+    title: str
+    site: str
+    year: str
 
 
-# ── Helpers ────────────────────────────────────────────────────────────────────
+# ── Slug helpers ───────────────────────────────────────────────────────────────
+
+def _slugify(text: str) -> str:
+    """Convert title to a WordPress URL slug."""
+    text = text.lower().strip()
+    # Expand common special chars
+    text = text.replace(":", "").replace("'", "").replace("'", "")
+    text = re.sub(r"[^\w\s-]", " ", text)
+    text = re.sub(r"\s+", "-", text.strip())
+    text = re.sub(r"-+", "-", text)
+    return text.strip("-")
+
+
+def _candidate_slugs(title: str, year: str) -> list[str]:
+    """Generate plausible URL slug variants for a movie title."""
+    base = _slugify(title)
+    slugs = []
+    if year:
+        slugs.append(f"{base}-{year}")
+    slugs.append(base)
+    # Drop leading "the-" / "a-" variant
+    for prefix in ("the-", "a-", "an-"):
+        if base.startswith(prefix):
+            shorter = base[len(prefix):]
+            if year:
+                slugs.append(f"{shorter}-{year}")
+            slugs.append(shorter)
+    return slugs
+
 
 def _normalise(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", text.lower())).strip()
 
 
-def _title_matches(query: str, candidate: str, want_year: str) -> bool:
-    """60%+ word overlap between query and candidate title."""
+def _title_matches(query: str, candidate: str, want_year: str = "") -> bool:
     q_words = {w for w in _normalise(query).split() if len(w) > 2}
     c_words = {w for w in _normalise(candidate).split() if len(w) > 2}
     if not q_words:
@@ -54,48 +87,78 @@ def _extract_year(text: str) -> str:
     return m.group(0) if m else ""
 
 
-async def _search_site(
+# ── Probe a URL slug ──────────────────────────────────────────────────────────
+
+async def _probe_slug(base_url: str, slug: str, site_label: str, title: str, year: str) -> SearchHit | None:
+    """HEAD-probe a candidate URL and return a SearchHit if it exists."""
+    url = f"{base_url.rstrip('/')}/{slug}/"
+    try:
+        resp = await cf.get(url, timeout=12)
+    except NetworkError:
+        return None
+    except Exception:
+        return None
+    if resp.status_code == 200:
+        # Confirm it's a real page by checking title in HTML
+        page_title = ""
+        m = re.search(r"<title[^>]*>([^<]+)", resp.text or "")
+        if m:
+            page_title = m.group(1)
+        # Reject if it's a 404 masquerading as 200 (many WP sites do this)
+        if any(x in resp.text.lower() for x in ("page not found", "404", "nothing found")):
+            return None
+        display_title = page_title.split("|")[0].split("–")[0].split("-")[0].strip() or title
+        return SearchHit(url=url, title=display_title, site=site_label, year=year or _extract_year(page_title))
+    return None
+
+
+async def _search_by_slug(
     site_label: str,
-    base_url: str,
-    search_path: str,     # e.g. "/?s={q}" or "/search.html?q={q}"
-    query: str,
+    base_domains: list[str],
+    title: str,
     year: str = "",
-    link_selector_patterns: list[str] | None = None,
+) -> list[SearchHit]:
+    """Try slug-based URL probing across all known domains for a site."""
+    slugs = _candidate_slugs(title, year)
+    for base in base_domains:
+        tasks = [_probe_slug(base, slug, site_label, title, year) for slug in slugs]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        hits = [r for r in results if isinstance(r, SearchHit)]
+        if hits:
+            return hits[:3]
+    return []
+
+
+# ── Fallback: search page scraping ───────────────────────────────────────────
+
+async def _search_via_page(
+    site_label: str,
+    search_url: str,
+    host: str,
+    title: str,
+    year: str = "",
     timeout: int = 15,
 ) -> list[SearchHit]:
     """
-    Generic search using cf client. Parses search results with BeautifulSoup.
-    link_selector_patterns: CSS selector strings to try for post links.
+    Fetch a search page via cf client and extract matching post links.
+    Only reliable for sites that server-render their search results.
     """
     from bs4 import BeautifulSoup
-
-    q_encoded = quote_plus(query)
-    url = f"{base_url.rstrip('/')}{search_path.replace('{q}', q_encoded)}"
-
     try:
-        resp = await cf.get(url, timeout=timeout)
+        resp = await cf.get(search_url, timeout=timeout)
     except Exception:
         return []
-
     if resp.status_code not in (200, 203):
         return []
 
     soup = BeautifulSoup(resp.text, "html.parser")
-    host = urlparse(base_url).hostname or ""
     hits: list[SearchHit] = []
     seen: set[str] = set()
 
-    # Selectors to try — most WordPress/custom sites use one of these patterns
-    selectors = link_selector_patterns or [
-        "article h2 a", "article h3 a",
-        ".entry-title a", ".post-title a",
-        "h2.title a", "h3.title a",
-        ".movie-title a", ".film-name a",
-        ".post h2 a", ".post h3 a",
-        "a[rel='bookmark']",
-        ".result-item a",
+    selectors = [
+        "article h2 a", "article h3 a", ".entry-title a", ".post-title a",
+        "h2 a[href]", "h3 a[href]", "a[rel='bookmark']", ".movie-title a",
     ]
-
     for sel in selectors:
         for a in soup.select(sel):
             href = a.get("href", "").strip()
@@ -103,118 +166,98 @@ async def _search_site(
                 continue
             if urlparse(href).hostname != host:
                 continue
-            title_text = a.get_text(" ", strip=True)
-            if len(title_text) < 5:
-                continue
-            # Skip obvious nav/tag links
             path = urlparse(href).path
             if any(p in path for p in ("/category/", "/tag/", "/page/", "/wp-", "/feed", "/author/")):
                 continue
-            if href not in seen and _title_matches(query, title_text, year):
+            text = a.get_text(" ", strip=True)
+            if len(text) < 5 or len(text) > 200:
+                continue
+            if href not in seen and _title_matches(title, text, year):
                 seen.add(href)
-                hits.append(SearchHit(
-                    url=href,
-                    title=title_text,
-                    site=site_label,
-                    year=_extract_year(title_text),
-                ))
-
-    # Fallback: scan all same-domain links if no structured hits found
-    if not hits:
-        for a in soup.find_all("a", href=True):
-            href = a["href"].strip()
-            if not href.startswith("http"):
-                continue
-            if urlparse(href).hostname != host:
-                continue
-            path = urlparse(href).path.rstrip("/")
-            if not path or len(path) < 5:
-                continue
-            if any(p in path for p in ("/category/", "/tag/", "/page/", "/wp-", "/feed", "/author/", "/search")):
-                continue
-            title_text = a.get_text(" ", strip=True)
-            if len(title_text) < 8 or len(title_text) > 200:
-                continue
-            if href not in seen and _title_matches(query, title_text, year):
-                seen.add(href)
-                hits.append(SearchHit(
-                    url=href,
-                    title=title_text,
-                    site=site_label,
-                    year=_extract_year(title_text),
-                ))
+                hits.append(SearchHit(url=href, title=text, site=site_label, year=_extract_year(text)))
 
     return hits[:5]
 
 
-# ── Per-site search with correct domains and URL formats ──────────────────────
+# ── Per-site search ────────────────────────────────────────────────────────────
 
 async def search_hdhub4u(title: str, year: str = "") -> list[SearchHit]:
-    """hdhub4u uses /search.html?q= (confirmed from site screenshot)."""
-    for base in (
+    """hdhub4u — slug probing first, then search page."""
+    domains = [
+        "https://hdhub4u.eat",
         "https://new18.hdhub4u.cl",
         "https://hdhub4u.cfd",
         "https://hdhub4u.show",
-        "https://hdhub4u.skin",
-        "https://hdhub4u.pink",
-    ):
-        hits = await _search_site("hdhub4u", base, "/search.html?q={q}", title, year)
-        if hits:
-            return hits
-        # Also try WordPress ?s= in case the domain uses it
-        hits = await _search_site("hdhub4u", base, "/?s={q}", title, year)
+    ]
+    hits = await _search_by_slug("hdhub4u", domains, title, year)
+    if hits:
+        return hits
+    # Fallback: hdhub4u uses /?q= for search (not /?s=)
+    for base in domains[:2]:
+        q = quote_plus(title)
+        hits = await _search_via_page("hdhub4u", f"{base}/?q={q}", base.split("://")[1], title, year)
         if hits:
             return hits
     return []
 
 
 async def search_vegamoviez(title: str, year: str = "") -> list[SearchHit]:
-    """vegamoviez uses /search.html?q="""
-    for base in ("https://vegamoviez.im", "https://vegamoviez.cv", "https://vegamoviez.bar"):
-        hits = await _search_site("vegamoviez", base, "/search.html?q={q}", title, year)
-        if hits:
-            return hits
-        hits = await _search_site("vegamoviez", base, "/?s={q}", title, year)
-        if hits:
-            return hits
-    return []
-
-
-async def search_extraflix(title: str, year: str = "") -> list[SearchHit]:
-    for base in ("https://extraflix.in", "https://extraflix.mobi", "https://extraflix.bar"):
-        hits = await _search_site("extraflix", base, "/?s={q}", title, year)
+    """vegamoviez — uses /search.html?q= (server-rendered)."""
+    domains = ["vegamoviez.im", "vegamoviez.cv", "vegamoviez.bar"]
+    slug_hits = await _search_by_slug("vegamoviez", [f"https://{d}" for d in domains], title, year)
+    if slug_hits:
+        return slug_hits
+    for domain in domains:
+        q = quote_plus(title)
+        hits = await _search_via_page(
+            "vegamoviez",
+            f"https://{domain}/search.html?q={q}",
+            domain, title, year
+        )
         if hits:
             return hits
     return []
 
 
 async def search_filmyfly(title: str, year: str = "") -> list[SearchHit]:
-    for base in ("https://filmyfly.immo", "https://filmyfly.army", "https://filmyfly.io"):
-        hits = await _search_site("filmyfly", base, "/?s={q}", title, year)
+    domains = ["filmyfly.immo", "filmyfly.army", "filmyfly.io"]
+    slug_hits = await _search_by_slug("filmyfly", [f"https://{d}" for d in domains], title, year)
+    if slug_hits:
+        return slug_hits
+    for domain in domains:
+        q = quote_plus(title)
+        hits = await _search_via_page("filmyfly", f"https://{domain}/?s={q}", domain, title, year)
         if hits:
             return hits
     return []
 
 
 async def search_hdwebmovies(title: str, year: str = "") -> list[SearchHit]:
-    for base in ("https://hdwebmovies.live", "https://hdwebmovies.cx"):
-        hits = await _search_site("hdwebmovies", base, "/?s={q}", title, year)
+    domains = ["hdwebmovies.live", "hdwebmovies.cx"]
+    slug_hits = await _search_by_slug("hdwebmovies", [f"https://{d}" for d in domains], title, year)
+    if slug_hits:
+        return slug_hits
+    for domain in domains:
+        q = quote_plus(title)
+        hits = await _search_via_page("hdwebmovies", f"https://{domain}/?s={q}", domain, title, year)
         if hits:
             return hits
     return []
 
 
 async def search_fourkhdhub(title: str, year: str = "") -> list[SearchHit]:
-    for base in ("https://4khdhub.one", "https://4khdhub.live"):
-        hits = await _search_site("4khdhub", base, "/?s={q}", title, year)
-        if hits:
-            return hits
-    return []
+    domains = ["4khdhub.one", "4khdhub.live"]
+    return await _search_by_slug("4khdhub", [f"https://{d}" for d in domains], title, year)
 
 
 async def search_bollyflix(title: str, year: str = "") -> list[SearchHit]:
-    for base in ("https://bollyflix.gd", "https://bollyflix.in"):
-        hits = await _search_site("bollyflix", base, "/?s={q}", title, year)
+    domains = ["bollyflix.gd", "bollyflix.in", "bollyflix.com"]
+    slug_hits = await _search_by_slug("bollyflix", [f"https://{d}" for d in domains], title, year)
+    if slug_hits:
+        return slug_hits
+    for domain in domains:
+        q = quote_plus(title)
+        hits = await _search_via_page("bollyflix", f"https://{domain}/?s={q}", domain, title, year)
         if hits:
             return hits
     return []
@@ -225,7 +268,6 @@ async def search_bollyflix(title: str, year: str = "") -> list[SearchHit]:
 _SEARCH_SITES = [
     search_hdhub4u,
     search_vegamoviez,
-    search_extraflix,
     search_filmyfly,
     search_fourkhdhub,
     search_hdwebmovies,
@@ -237,10 +279,10 @@ async def search_all_sites(
     title: str,
     year: str = "",
     max_hits: int = 3,
-    timeout: float = 25.0,
+    timeout: float = 30.0,
 ) -> list[SearchHit]:
     """
-    Query all sites concurrently using cf (Chrome impersonation).
+    Query all sites concurrently using cf (Chrome136 wreq).
     Returns up to max_hits deduplicated results.
     """
     tasks = [asyncio.create_task(fn(title, year)) for fn in _SEARCH_SITES]
