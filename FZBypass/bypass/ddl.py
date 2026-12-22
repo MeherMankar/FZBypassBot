@@ -51,7 +51,7 @@ from .ddl_sites.dotflix import dotflix
 from .shorteners.srnky import srnky
 from .shorteners.exeygo import exeygo
 from .shorteners.shortxlinks import shortxlinks
-from .hosters.nexdrive import nexdrive
+from .ddl_sites.nexdrive import nexdrive
 from .scrapers.eonmovies import eonmovies
 from .ddl_sites.toxcloud import toxcloud
 gdshare = gcloud
