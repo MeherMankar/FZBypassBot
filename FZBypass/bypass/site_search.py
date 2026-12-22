@@ -52,17 +52,23 @@ def _candidate_slugs(title: str, year: str) -> list[str]:
     return slugs
 
 
+_STOPWORDS = {
+    "the", "a", "an", "of", "in", "on", "at", "to", "for", "and", "or",
+    "is", "it", "its", "with", "by", "from", "as", "be", "was", "are",
+}
+
+
 def _normalise(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", text.lower())).strip()
 
 
 def _title_matches(query: str, candidate: str, want_year: str = "") -> bool:
-    q_words = {w for w in _normalise(query).split() if len(w) > 2}
-    c_words = {w for w in _normalise(candidate).split() if len(w) > 2}
+    q_words = {w for w in _normalise(query).split() if len(w) > 2 and w not in _STOPWORDS}
+    c_words = {w for w in _normalise(candidate).split() if len(w) > 2 and w not in _STOPWORDS}
     if not q_words:
         return False
     overlap = len(q_words & c_words) / len(q_words)
-    if overlap < 0.3:
+    if overlap < 0.6:
         return False
     if want_year:
         hit_year = re.search(r"\b(19|20)\d{2}\b", candidate)

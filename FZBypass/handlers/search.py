@@ -139,6 +139,10 @@ async def search_cmd(client, message):
         if is_excep_link(hit.url):
             # Resolve any intermediate links (nexdrive, greenmotors, etc.) in the output
             serialised = await _resolve_links_in_text(serialised)
+            # Count resolved CDN links as download links
+            import re as _re
+            cdn_links = _re.findall(r'href="(https?://(?:video-downloads\.googleusercontent|storage\.googleapis|drive\.google)[^"]+)"', serialised)
+            total_links += len(cdn_links) if cdn_links else _re.findall(r'href="https?://', serialised).__len__()
             output_parts.append(
                 f"🔗 <b>{hit.site.upper()} — {hit.title[:60]}</b>\n\n"
                 f"{serialised.lstrip()}\n\n"
