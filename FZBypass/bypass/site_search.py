@@ -174,7 +174,7 @@ async def search_hdhub4u(title: str, year: str = "") -> list[SearchHit]:
     """
     q = quote_plus(title)
     for host in ("new18.hdhub4u.cl", "hdhub4u.cfd", "hdhub4u.show", "hdhub4u.skin"):
-    api_url = f"https://{host}/wp-json/wp/v2/posts?search={q}&per_page=10&_fields=link,title"
+        api_url = f"https://{host}/wp-json/wp/v2/posts?search={q}&per_page=10&_fields=link,title"
         try:
             resp = await cf.get(api_url, timeout=20)
         except NetworkError:
@@ -216,7 +216,7 @@ async def search_vegamoviez(title: str, year: str = "") -> list[SearchHit]:
     q = quote_plus(title)
     for domain in ("vegamoviez.im", "vegamoviez.cv", "vegamoviez.bar"):
         # Try REST API first
-        api_url = f"https://{domain}/wp-json/wp/v2/posts?search={q}&per_page=5&_fields=link,title"
+        api_url = f"https://{domain}/wp-json/wp/v2/posts?search={q}&per_page=10&_fields=link,title"
         try:
             resp = await cf.get(api_url, timeout=20)
             if resp.status_code == 200:
@@ -261,7 +261,7 @@ async def search_filmyfly(title: str, year: str = "") -> list[SearchHit]:
     """
     q = quote_plus(title)
     for domain in ("filmyfly.ml", "filmyfly.net", "filmyfly.ws", "filmyfly.lol"):
-        api_url = f"https://{domain}/wp-json/wp/v2/posts?search={q}&per_page=5&_fields=link,title"
+        api_url = f"https://{domain}/wp-json/wp/v2/posts?search={q}&per_page=10&_fields=link,title"
         try:
             resp = await cf.get(api_url, timeout=20)
         except Exception:
