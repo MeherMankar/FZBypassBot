@@ -136,15 +136,30 @@ def _extract_links(html: str, host: str, query: str, year: str) -> list[SearchHi
 
 async def _fetch_search(url: str, host: str, query: str, year: str, site_label: str, timeout: int = 20) -> list[SearchHit]:
     """Fetch a search URL via cf and extract hits."""
+    from FZBypass import LOGGER
     try:
         resp = await cf.get(url, timeout=timeout)
-    except NetworkError:
+    except NetworkError as e:
+        LOGGER.warning(f"[site_search] {site_label} network error: {e}")
         return []
-    except Exception:
+    except Exception as e:
+        LOGGER.warning(f"[site_search] {site_label} error: {e}")
         return []
+
+    LOGGER.info(f"[site_search] {site_label} {url} → HTTP {resp.status_code} ({len(resp.text or '')} chars)")
+
     if resp.status_code not in (200, 203):
         return []
-    hits = _extract_links(resp.text or "", host, query, year)
+
+    text = resp.text or ""
+
+    # Detect Cloudflare challenge page — real content won't have these
+    if len(text) < 2000 and ("just a moment" in text.lower() or "enable javascript" in text.lower()):
+        LOGGER.warning(f"[site_search] {site_label} got Cloudflare challenge page ({len(text)} chars)")
+        return []
+
+    hits = _extract_links(text, host, query, year)
+    LOGGER.info(f"[site_search] {site_label} extracted {len(hits)} hit(s)")
     return [SearchHit(url=h.url, title=h.title, site=site_label, year=h.year) for h in hits]
 
 
