@@ -62,7 +62,7 @@ def _title_matches(query: str, candidate: str, want_year: str = "") -> bool:
     if not q_words:
         return False
     overlap = len(q_words & c_words) / len(q_words)
-    if overlap < 0.5:
+    if overlap < 0.3:
         return False
     if want_year:
         hit_year = re.search(r"\b(19|20)\d{2}\b", candidate)
@@ -174,7 +174,7 @@ async def search_hdhub4u(title: str, year: str = "") -> list[SearchHit]:
     """
     q = quote_plus(title)
     for host in ("new18.hdhub4u.cl", "hdhub4u.cfd", "hdhub4u.show", "hdhub4u.skin"):
-        api_url = f"https://{host}/wp-json/wp/v2/posts?search={q}&per_page=5&_fields=link,title"
+    api_url = f"https://{host}/wp-json/wp/v2/posts?search={q}&per_page=10&_fields=link,title"
         try:
             resp = await cf.get(api_url, timeout=20)
         except NetworkError:
@@ -370,7 +370,7 @@ _SEARCH_SITES = [
 async def search_all_sites(
     title: str,
     year: str = "",
-    max_hits: int = 3,
+    max_hits: int = 10,
     timeout: float = 40.0,
 ) -> list[SearchHit]:
     """

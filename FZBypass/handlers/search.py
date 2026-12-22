@@ -25,6 +25,31 @@ from FZBypass.bypass.checker import direct_link_checker, is_excep_link
 from FZBypass.core.exceptions import DDLException
 
 
+async def _resolve_links_in_text(text: str) -> str:
+    """Replace intermediate shortener/DDL hrefs with final resolved URLs."""
+    import re as _re
+    hrefs = list(dict.fromkeys(_re.findall(r'href="(https?://[^"]+)"', text)))
+    if not hrefs:
+        return text
+
+    async def _try(url: str):
+        try:
+            r = await direct_link_checker(url)
+            if isinstance(r, str) and not r.startswith("<"):
+                return url, r
+        except Exception:
+            pass
+        return url, None
+
+    from asyncio import gather
+    outcomes = await gather(*[_try(h) for h in hrefs])
+    for orig, resolved in sorted(outcomes, key=lambda x: -len(x[0])):
+        if resolved and orig != resolved:
+            text = text.replace(f'href="{orig}"', f'href="{resolved}"')
+            text = text.replace(f'>{orig}<', f'>{resolved}<')
+    return text
+
+
 def _split_title_year(text: str) -> tuple[str, str]:
     """Extract optional trailing year from query, e.g. 'lord of the rings 2001'."""
     m = re.search(r"\b((?:19|20)\d{2})\s*$", text.strip())
@@ -73,7 +98,7 @@ async def search_cmd(client, message):
 
     # ── Step 1: Find movie page URLs on index sites ───────────────────────────
     try:
-        hits = await search_all_sites(title, year, max_hits=3)
+        hits = await search_all_sites(title, year, max_hits=10)
     except Exception as e:
         LOGGER.error(f"[search] search_all_sites error: {e}")
         await wait_msg.edit(f"❌ <b>Search failed:</b> {e}")
@@ -112,6 +137,8 @@ async def search_cmd(client, message):
         serialised = _serialise(result)
 
         if is_excep_link(hit.url):
+            # Resolve any intermediate links (nexdrive, greenmotors, etc.) in the output
+            serialised = await _resolve_links_in_text(serialised)
             output_parts.append(
                 f"🔗 <b>{hit.site.upper()} — {hit.title[:60]}</b>\n\n"
                 f"{serialised.lstrip()}\n\n"
