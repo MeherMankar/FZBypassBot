@@ -332,13 +332,11 @@ class ApiHandler(BaseHTTPRequestHandler):
                     continue  # skip failures silently
                 raw = _serialise(outcome)
                 intermediate = _re.findall(r'href="(https?://[^"]+)"', raw)
-                # Resolve intermediate DDL hub URLs to final CDN links
-                final_links = _resolve_links(intermediate, loop) if intermediate else []
-                if final_links:
+                if intermediate:
                     site = url.split("/")[2].split(".")[0]
                     results.append({
                         "site": site, "page_url": url, "title": title, "year": year,
-                        "ok": True, "links": final_links, "raw": raw,
+                        "ok": True, "links": intermediate, "raw": raw,
                     })
 
             if not results:
@@ -425,7 +423,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 _json_response(self, 500, {"ok": False, "error": f"Bypass failed: {e}"})
                 return
 
-            # Step 3: flatten results into a clean list of direct links
+            # Step 3: return raw intermediate hub URLs in links[] for client-side resolution
             output = []
             for hit, bypass_result in zip(hits, bypass_results):
                 if isinstance(bypass_result, Exception):
@@ -443,15 +441,13 @@ class ApiHandler(BaseHTTPRequestHandler):
                     # Extract intermediate DDL hub URLs from the HTML result
                     import re as _re
                     intermediate = _re.findall(r'href="(https?://[^"]+)"', raw)
-                    # Resolve each intermediate link to its final CDN URL
-                    final_links = _resolve_links(intermediate, loop) if intermediate else []
                     output.append({
                         "site": hit.site,
                         "page_url": hit.url,
                         "title": hit.title,
                         "year": hit.year,
-                        "ok": len(final_links) > 0,
-                        "links": final_links,
+                        "ok": len(intermediate) > 0,
+                        "links": intermediate,
                         "raw": raw,
                     })
 
