@@ -262,10 +262,10 @@ class ApiHandler(BaseHTTPRequestHandler):
             # Build candidate URLs across all primary domains
             slugs = _candidate_slugs(title, year)
             primary_domains = [
-                "https://hdhub4u.eat",
-                "https://vegamoviez.im",
-                "https://filmyfly.immo",
                 "https://new18.hdhub4u.cl",
+                "https://hdhub4u.cfd",
+                "https://vegamoviez.im",
+                "https://filmyfly.ml",
             ]
             candidate_urls = [
                 f"{base.rstrip('/')}/{slug}/"
