@@ -122,6 +122,44 @@ def _serialise(result: Any) -> str:
     return str(result)
 
 
+def _resolve_links(intermediate_urls: list[str], loop: asyncio.AbstractEventLoop) -> list[str]:
+    """
+    Resolve a list of intermediate DDL hub URLs (nexdrive, hubcloud, etc.) to their
+    final CDN/direct download URLs by running direct_link_checker() on each concurrently.
+
+    Returns a flat list of resolved URL strings. Failed resolutions are silently skipped.
+    """
+    from VexoraBypassBot.bypass.checker import direct_link_checker
+
+    async def _resolve_all(urls: list[str]) -> list[Any]:
+        from asyncio import gather
+        return await gather(*[direct_link_checker(u) for u in urls], return_exceptions=True)
+
+    if not intermediate_urls:
+        return []
+
+    future = asyncio.run_coroutine_threadsafe(_resolve_all(intermediate_urls), loop)
+    try:
+        outcomes = future.result(timeout=90)
+    except Exception:
+        return []
+
+    final: list[str] = []
+    for outcome in outcomes:
+        if isinstance(outcome, Exception):
+            continue  # skip failed resolutions silently
+        if isinstance(outcome, list):
+            for item in outcome:
+                s = str(item).strip()
+                if s.startswith("http"):
+                    final.append(s)
+        else:
+            s = str(outcome).strip()
+            if s.startswith("http"):
+                final.append(s)
+    return final
+
+
 # ── Request handler ────────────────────────────────────────────────────────────
 
 class ApiHandler(BaseHTTPRequestHandler):
@@ -293,12 +331,14 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if isinstance(outcome, Exception):
                     continue  # skip failures silently
                 raw = _serialise(outcome)
-                links = _re.findall(r'href="(https?://[^"]+)"', raw)
-                if links:
+                intermediate = _re.findall(r'href="(https?://[^"]+)"', raw)
+                # Resolve intermediate DDL hub URLs to final CDN links
+                final_links = _resolve_links(intermediate, loop) if intermediate else []
+                if final_links:
                     site = url.split("/")[2].split(".")[0]
                     results.append({
                         "site": site, "page_url": url, "title": title, "year": year,
-                        "ok": True, "links": links, "raw": raw,
+                        "ok": True, "links": final_links, "raw": raw,
                     })
 
             if not results:
@@ -400,16 +440,18 @@ class ApiHandler(BaseHTTPRequestHandler):
                     })
                 else:
                     raw = _serialise(bypass_result)
-                    # Extract plain URLs from the HTML result
+                    # Extract intermediate DDL hub URLs from the HTML result
                     import re as _re
-                    links = _re.findall(r'href="(https?://[^"]+)"', raw)
+                    intermediate = _re.findall(r'href="(https?://[^"]+)"', raw)
+                    # Resolve each intermediate link to its final CDN URL
+                    final_links = _resolve_links(intermediate, loop) if intermediate else []
                     output.append({
                         "site": hit.site,
                         "page_url": hit.url,
                         "title": hit.title,
                         "year": hit.year,
-                        "ok": True,
-                        "links": links,
+                        "ok": len(final_links) > 0,
+                        "links": final_links,
                         "raw": raw,
                     })
 
