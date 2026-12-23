@@ -162,9 +162,10 @@ config.env
 log.txt
 *.session
 *.session-journal
+*.session-shm
+*.session-wal
 
 _saved_vplink.py
-FZ.*
 
 /tests
 !/tests/

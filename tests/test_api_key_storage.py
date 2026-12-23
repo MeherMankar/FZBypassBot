@@ -6,9 +6,9 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
-from FZBypass.core import api_keys
-from FZBypass.core import site_watcher
-from FZBypass.core.storage import (
+from VexoraBypassBot.core import api_keys
+from VexoraBypassBot.core import site_watcher
+from VexoraBypassBot.core.storage import (
     _PROJECT_ROOT,
     connect_database,
     get_database_path,
@@ -23,7 +23,7 @@ class TestDatabasePath(unittest.TestCase):
             original_directory = Path.cwd()
             try:
                 os.chdir(working_directory)
-                with patch.dict(os.environ, {"FZBYPASS_DB_PATH": ""}):
+                with patch.dict(os.environ, {"VEXORABYPASSBOT_DB_PATH": ""}):
                     self.assertEqual(
                         get_database_path(),
                         _PROJECT_ROOT / "api_keys.db",
@@ -36,7 +36,7 @@ class TestDatabasePath(unittest.TestCase):
             database_path = Path(temp_dir) / "runtime" / "api_keys.db"
             with patch.dict(
                 os.environ,
-                {"FZBYPASS_DB_PATH": str(database_path)},
+                {"VEXORABYPASSBOT_DB_PATH": str(database_path)},
             ):
                 self.assertEqual(get_database_path(), database_path)
             self.assertTrue(database_path.parent.is_dir())
@@ -99,6 +99,7 @@ class TestDatabasePath(unittest.TestCase):
                 key = api_keys.create_key("restart-test")
                 listed_keys = api_keys.list_keys()
 
+            self.assertTrue(key.startswith("vex_"))
             self.assertEqual([item["key"] for item in listed_keys], [key])
             with closing(sqlite3.connect(database_path)) as connection:
                 stored_key = connection.execute(

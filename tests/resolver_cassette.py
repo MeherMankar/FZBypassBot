@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from FZBypass.core.networking.models import HTTPResponse
+from VexoraBypassBot.core.networking.models import HTTPResponse
 
 
 class ResolverCassette:

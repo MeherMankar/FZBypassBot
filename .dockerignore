@@ -12,7 +12,7 @@ config.env
 # Runtime artefacts
 log.txt
 .restartmsg
-FZBypass/temp.txt
+VexoraBypassBot/temp.txt
 __pycache__/
 **/__pycache__/
 *.pyc
@@ -22,7 +22,6 @@ __pycache__/
 .venv/
 .git/
 *.md
-FZNotebook/
 start.ps1
 
 # Test/verify scripts

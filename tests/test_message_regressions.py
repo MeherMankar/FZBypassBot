@@ -11,21 +11,21 @@ os.environ.setdefault("OWNER_ID", "1")
 
 from wzgram.enums import MessageEntityType
 
-from FZBypass import Config
-from FZBypass.bypass.checker import direct_link_checker, is_excep_link, is_share_link
-from FZBypass.bypass.dlinks import hubcloud
-from FZBypass.bypass.scrape import hdhub4u
-from FZBypass.core.bot_utils import auto_bypass
-from FZBypass.core.exceptions import DDLException
-from FZBypass.handlers.bypass import bypass_check, extract_inline_link
-from FZBypass.core.networking.exceptions import NetworkTimeout, NetworkConnectionError
+from VexoraBypassBot import Config
+from VexoraBypassBot.bypass.checker import direct_link_checker, is_excep_link, is_share_link
+from VexoraBypassBot.bypass.dlinks import hubcloud
+from VexoraBypassBot.bypass.scrape import hdhub4u
+from VexoraBypassBot.core.bot_utils import auto_bypass
+from VexoraBypassBot.core.exceptions import DDLException
+from VexoraBypassBot.handlers.bypass import bypass_check, extract_inline_link
+from VexoraBypassBot.core.networking.exceptions import NetworkTimeout, NetworkConnectionError
 
 
 class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
     async def test_buzzheavier_uses_resolver(self):
         link = "https://buzzheavier.com/9rn6r01g0vbf"
         with patch(
-            "FZBypass.bypass.checker.buzzheavier",
+            "VexoraBypassBot.bypass.checker.buzzheavier",
             new=AsyncMock(return_value="https://cdn.example/file.zip"),
         ) as resolver:
             result = await direct_link_checker(link, onlylink=True)
@@ -39,7 +39,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
             "Pechi-2024-Hindi-Tamil-Dual-Audio-UnCut-South-Movie-HD-ESub.html"
         )
         with patch(
-            "FZBypass.bypass.checker.filmyfly",
+            "VexoraBypassBot.bypass.checker.filmyfly",
             new=AsyncMock(return_value="<b>Download Links</b>"),
         ) as scraper:
             result = await direct_link_checker(link, onlylink=True)
@@ -50,7 +50,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
     async def test_vikingfile_uses_resolver(self):
         link = "https://vikingfile.com/f/jYsngeyFfb"
         with patch(
-            "FZBypass.bypass.checker.vikingfile",
+            "VexoraBypassBot.bypass.checker.vikingfile",
             new=AsyncMock(return_value="https://cdn.example/file.zip"),
         ) as resolver:
             result = await direct_link_checker(link, onlylink=True)
@@ -61,7 +61,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
     async def test_extralink_uses_resolver(self):
         link = "https://extralink.cc/file/AbuODpxJSw0n37q"
         with patch(
-            "FZBypass.bypass.checker.extralink",
+            "VexoraBypassBot.bypass.checker.extralink",
             new=AsyncMock(return_value="https://cdn.example/file.zip"),
         ) as resolver:
             result = await direct_link_checker(link, onlylink=True)
@@ -72,7 +72,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
     async def test_linkshub_uses_scraper(self):
         link = "https://links.linkshub.fun/view/1N6DOzQEHb"
         with patch(
-            "FZBypass.bypass.checker.linkshub",
+            "VexoraBypassBot.bypass.checker.linkshub",
             new=AsyncMock(return_value="<b>Download Links</b>"),
         ) as scraper:
             result = await direct_link_checker(link, onlylink=True)
@@ -83,7 +83,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
     async def test_katlinks_uses_scraper(self):
         link = "https://katlinks.in/archives/80838"
         with patch(
-            "FZBypass.bypass.checker.katlinks",
+            "VexoraBypassBot.bypass.checker.katlinks",
             new=AsyncMock(return_value="<b>Download Links</b>"),
         ) as scraper:
             result = await direct_link_checker(link, onlylink=True)
@@ -94,7 +94,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
     async def test_hubcdn_uses_resolver(self):
         link = "https://hubcdn.club/file/8FkCRe2AAUFgEb8VJgntdxW7V"
         with patch(
-            "FZBypass.bypass.checker.hubcdn",
+            "VexoraBypassBot.bypass.checker.hubcdn",
             new=AsyncMock(return_value="https://cdn.example/file.zip"),
         ) as resolver:
             result = await direct_link_checker(link, onlylink=True)
@@ -105,7 +105,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
     async def test_vcloud_uses_resolver(self):
         link = "https://vcloud.fit/-cowx63waadr3xw"
         with patch(
-            "FZBypass.bypass.checker.vcloud",
+            "VexoraBypassBot.bypass.checker.vcloud",
             new=AsyncMock(return_value="https://cdn.example/file.mkv"),
         ) as resolver:
             result = await direct_link_checker(link, onlylink=True)
@@ -171,7 +171,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(Config, "AUTO_BYPASS", True),
             patch(
-                "FZBypass.handlers.bypass.direct_link_checker",
+                "VexoraBypassBot.handlers.bypass.direct_link_checker",
                 new=AsyncMock(return_value="https://downloads.example/file"),
             ),
         ):
@@ -203,7 +203,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         )
 
         with patch(
-            "FZBypass.handlers.bypass.direct_link_checker",
+            "VexoraBypassBot.handlers.bypass.direct_link_checker",
             new=AsyncMock(return_value=link),
         ):
             await bypass_check(None, message)
@@ -230,7 +230,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         async def heartbeat():
             await sleep(0.005)
 
-        with patch("FZBypass.bypass.checker.get_dl", side_effect=slow_index_call):
+        with patch("VexoraBypassBot.bypass.checker.get_dl", side_effect=slow_index_call):
             resolver_task = create_task(
                 direct_link_checker(
                     "https://drive.google.com/file/d/example-id/view",
@@ -250,7 +250,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
 
     async def test_arolinks_uses_partner_chain_resolver(self):
         with patch(
-            "FZBypass.bypass.checker.arolinks",
+            "VexoraBypassBot.bypass.checker.arolinks",
             new=AsyncMock(return_value="https://downloads.example/file"),
         ) as resolver:
             result = await direct_link_checker(
@@ -263,7 +263,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
 
     async def test_extraflix_uses_scraper(self):
         with patch(
-            "FZBypass.bypass.checker.extraflix",
+            "VexoraBypassBot.bypass.checker.extraflix",
             new=AsyncMock(return_value="https://new1.drivehub.dad/file/3629460"),
         ) as resolver:
             result = await direct_link_checker(
@@ -278,7 +278,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
 
     async def test_hdwebmovies_uses_scraper(self):
         with patch(
-            "FZBypass.bypass.checker.hdwebmovies",
+            "VexoraBypassBot.bypass.checker.hdwebmovies",
             new=AsyncMock(return_value="https://tmbcloud.dev/download/FO6UBD"),
         ) as resolver:
             result = await direct_link_checker(
@@ -293,7 +293,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
 
     async def test_filmyfly_uses_scraper(self):
         with patch(
-            "FZBypass.bypass.checker.filmyfly",
+            "VexoraBypassBot.bypass.checker.filmyfly",
             new=AsyncMock(return_value="https://new1.filesdl.in/cloud/YVp3eilODM"),
         ) as resolver:
             result = await direct_link_checker(
@@ -313,7 +313,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
             "Hindi-Telugu-Full-Movie-HD-ESub.html"
         )
         with patch(
-            "FZBypass.bypass.checker.filmyfly",
+            "VexoraBypassBot.bypass.checker.filmyfly",
             new=AsyncMock(return_value="https://new1.filesdl.in/cloud/dil-dhadak"),
         ) as resolver:
             result = await direct_link_checker(link, onlylink=True)
@@ -324,7 +324,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
     async def test_drivehub_uses_turnstile_resolver(self):
         link = "https://new1.drivehub.dad/file/6174278"
         with patch(
-            "FZBypass.bypass.checker.drivehub",
+            "VexoraBypassBot.bypass.checker.drivehub",
             new=AsyncMock(return_value="https://drive.google.com/file/d/abc"),
         ) as resolver:
             result = await direct_link_checker(link, onlylink=True)
@@ -335,7 +335,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
     async def test_vifix_delegates_file_to_gdflix(self):
         link = "https://gd.vifix.site/file/a20F3BlOJonUC6F"
         with patch(
-            "FZBypass.bypass.checker.gdflix",
+            "VexoraBypassBot.bypass.checker.gdflix",
             new=AsyncMock(return_value="The.Mentalist.S02.720p"),
         ) as resolver:
             result = await direct_link_checker(link, onlylink=True)
@@ -348,7 +348,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
     async def test_cyberloom_uses_resolver(self):
         link = "https://www.cyberloom.best/l/jZh74nCt"
         with patch(
-            "FZBypass.bypass.checker.cyberloom",
+            "VexoraBypassBot.bypass.checker.cyberloom",
             new=AsyncMock(return_value="https://cdn.example/file.mkv"),
         ) as resolver:
             result = await direct_link_checker(link, onlylink=True)
@@ -359,7 +359,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
     async def test_get_to_link_uses_scraper(self):
         link = "https://get-to.link/movie/?id=abc&b=1&x=2"
         with patch(
-            "FZBypass.bypass.checker.gettolink",
+            "VexoraBypassBot.bypass.checker.gettolink",
             new=AsyncMock(return_value="<b>Movie</b><a href='https://send.now/x'>Send</a>"),
         ) as resolver:
             result = await direct_link_checker(link, onlylink=True)
@@ -373,7 +373,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
     async def test_just2earn_uses_dedicated_resolver(self):
         link = "https://just2earn.com/UyBG57VN"
         with patch(
-            "FZBypass.bypass.checker.just2earn",
+            "VexoraBypassBot.bypass.checker.just2earn",
             new=AsyncMock(return_value="https://example.org/final"),
         ) as resolver:
             result = await direct_link_checker(link, onlylink=True)
@@ -388,7 +388,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
             "?code=8pzXFWUx1nTo6XaLo9aOV77&q=480p+x264"
         )
         with patch(
-            "FZBypass.bypass.checker.hindianimeszone",
+            "VexoraBypassBot.bypass.checker.hindianimeszone",
             new=AsyncMock(return_value="<b>Download Links</b>"),
         ) as scraper:
             result = await direct_link_checker(link, onlylink=True)
@@ -404,7 +404,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         )
 
         with patch(
-            "FZBypass.bypass.checker.gcloud",
+            "VexoraBypassBot.bypass.checker.gcloud",
             new=AsyncMock(return_value="https://video-downloads.googleusercontent.com/signed/"),
         ) as resolver:
             result = await direct_link_checker(link, onlylink=True)
@@ -433,7 +433,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
             with self.subTest(host=host):
                 link = f"https://{host}/u/BaXJWBDL"
                 with patch(
-                    "FZBypass.bypass.checker.pixeldrain",
+                    "VexoraBypassBot.bypass.checker.pixeldrain",
                     new=AsyncMock(return_value=f"https://{host}/api/file/id?download"),
                 ) as resolver:
                     result = await direct_link_checker(link, onlylink=True)
@@ -455,7 +455,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
             with self.subTest(link=link):
                 resolver = AsyncMock(return_value="https://downloads.example/file")
                 with patch(
-                    f"FZBypass.bypass.checker.{resolver_name}",
+                    f"VexoraBypassBot.bypass.checker.{resolver_name}",
                     new=resolver,
                 ):
                     result = await direct_link_checker(link, onlylink=True)
@@ -465,7 +465,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
 
     async def test_xdmovies_uses_resolver(self):
         with patch(
-            "FZBypass.bypass.checker.xdmovies",
+            "VexoraBypassBot.bypass.checker.xdmovies",
             new=AsyncMock(return_value="https://latestnewsonline.sbs/r/yzQf2hDt"),
         ) as resolver:
             result = await direct_link_checker(
@@ -503,7 +503,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         response = SimpleNamespace(text=html)
 
         with patch(
-            "FZBypass.bypass.scrape.cf.get",
+            "VexoraBypassBot.bypass.scrape.cf.get",
             new=AsyncMock(return_value=response),
         ):
             result = await hdhub4u(
@@ -523,7 +523,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
             )
         )
         with patch(
-            "FZBypass.bypass.scrape.cf.get",
+            "VexoraBypassBot.bypass.scrape.cf.get",
             new=AsyncMock(
                 # new1 HTTPS times out → new1 HTTP also fails → falls to new2 HTTPS
                 side_effect=[NetworkTimeout(), NetworkConnectionError(), response]
@@ -552,7 +552,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         download_response = SimpleNamespace(text="<html>Download available</html>")
 
         with patch(
-            "FZBypass.bypass.scrape.cf.get",
+            "VexoraBypassBot.bypass.scrape.cf.get",
             new=AsyncMock(side_effect=[response, download_response]),
         ):
             result = await direct_link_checker(
@@ -574,7 +574,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "FZBypass.bypass.scrape.cf.get",
+                "VexoraBypassBot.bypass.scrape.cf.get",
                 new=AsyncMock(side_effect=[response, disabled_response]),
             ),
             self.assertRaisesRegex(
@@ -607,7 +607,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         )
 
         with patch(
-            "FZBypass.bypass.dlinks.http.get",
+            "VexoraBypassBot.bypass.dlinks.http.get",
             new=AsyncMock(side_effect=[first_response, second_response]),
         ) as http_get:
             result = await hubcloud(
@@ -632,7 +632,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "FZBypass.bypass.dlinks.http.get",
+                "VexoraBypassBot.bypass.dlinks.http.get",
                 new=AsyncMock(side_effect=[first_response, second_response]),
             ) as http_get,
         ):
@@ -656,7 +656,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         """)
 
         with patch(
-            "FZBypass.bypass.scrape.cf.get",
+            "VexoraBypassBot.bypass.scrape.cf.get",
             new=AsyncMock(return_value=response),
         ) as fetch:
             await direct_link_checker(

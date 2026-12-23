@@ -4,7 +4,7 @@ How each bypass resolver works internally. For live status and supported domains
 
 ## Resolver Code Layout
 
-`FZBypass/bypass/checker.py` remains the URL dispatcher. Implementations are
+`VexoraBypassBot/bypass/checker.py` remains the URL dispatcher. Implementations are
 organized by site type, with one provider module per resolver:
 
 - `shorteners/` — shortener and redirect resolvers

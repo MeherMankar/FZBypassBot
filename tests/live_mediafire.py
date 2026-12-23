@@ -3,7 +3,7 @@
 import asyncio
 import sys
 
-from FZBypass.bypass.ddl import mediafire
+from VexoraBypassBot.bypass.ddl import mediafire
 
 
 async def main(url: str) -> None:

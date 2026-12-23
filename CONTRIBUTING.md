@@ -1,4 +1,4 @@
-# Contributing to FZBypassBot
+# Contributing to VexoraBypassBot
 
 Thanks for contributing. This guide describes the project-specific workflow
 for changes, especially resolver fixes where a live site can change independently
@@ -6,13 +6,13 @@ of this repository.
 
 ## Project map
 
-- `FZBypass/bypass/checker.py` dispatches URLs to their resolver.
-- `FZBypass/bypass/ddl.py` contains many shortener and file-host resolvers.
-- `FZBypass/bypass/dlinks.py` contains additional direct-link and host resolvers.
-- `FZBypass/bypass/scrape.py` contains page-scraping and index-site resolvers.
-- `FZBypass/core/networking/` provides shared asynchronous HTTP clients and
+- `VexoraBypassBot/bypass/checker.py` dispatches URLs to their resolver.
+- `VexoraBypassBot/bypass/ddl.py` contains many shortener and file-host resolvers.
+- `VexoraBypassBot/bypass/dlinks.py` contains additional direct-link and host resolvers.
+- `VexoraBypassBot/bypass/scrape.py` contains page-scraping and index-site resolvers.
+- `VexoraBypassBot/core/networking/` provides shared asynchronous HTTP clients and
   normalized response and network-error types.
-- `FZBypass/core/exceptions.py` contains resolver-facing exceptions.
+- `VexoraBypassBot/core/exceptions.py` contains resolver-facing exceptions.
 - `tests/` contains offline tests and fixtures. The existing capture utilities
   and raw network logs are local artifacts, not test fixtures.
 
@@ -166,7 +166,7 @@ Historically, resolvers raise `DDLException` with free-form messages, so there
 is not yet a consistent failure-step field across every resolver. New or
 substantially updated resolver steps should use
 `ResolverStepError(resolver, step, detail)` from
-`FZBypass.core.exceptions`. It remains a `DDLException`, so existing bot error
+`VexoraBypassBot.core.exceptions`. It remains a `DDLException`, so existing bot error
 handling continues to work, while tests can inspect `resolver` and `step`.
 
 Use a stable resolver name and a short hyphenated step, for example:

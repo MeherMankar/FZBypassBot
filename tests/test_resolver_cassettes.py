@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from resolver_cassette import ResolverCassette
 
-from FZBypass import Config
-from FZBypass.bypass.ddl import (
+from VexoraBypassBot import Config
+from VexoraBypassBot.bypass.ddl import (
     _extract_vplink_partner_url,
     _is_manual_partner_ad_gate,
     _is_partner_chain_shortener_url,
@@ -25,7 +25,7 @@ from FZBypass.bypass.ddl import (
     xdmovies,
     vikingfile,
 )
-from FZBypass.bypass.scrape import (
+from VexoraBypassBot.bypass.scrape import (
     bollyflix,
     extraflix,
     filmyfly,
@@ -35,13 +35,13 @@ from FZBypass.bypass.scrape import (
     gettolink,
     hindianimeszone,
 )
-from FZBypass.bypass.dlinks import gdflix
-from FZBypass.bypass.ddl_sites.gdflix import gdflix as provider_gdflix
-from FZBypass.bypass.hosters.mediafire import mediafire as provider_mediafire
-from FZBypass.bypass.scrapers.filmyfly import filmyfly as provider_filmyfly
-from FZBypass.bypass.shorteners.vplink import vplink as provider_vplink
-from FZBypass.core.exceptions import DDLException, ResolverStepError
-from FZBypass.core.networking.exceptions import NetworkCloudflareBlock
+from VexoraBypassBot.bypass.dlinks import gdflix
+from VexoraBypassBot.bypass.ddl_sites.gdflix import gdflix as provider_gdflix
+from VexoraBypassBot.bypass.hosters.mediafire import mediafire as provider_mediafire
+from VexoraBypassBot.bypass.scrapers.filmyfly import filmyfly as provider_filmyfly
+from VexoraBypassBot.bypass.shorteners.vplink import vplink as provider_vplink
+from VexoraBypassBot.core.exceptions import DDLException, ResolverStepError
+from VexoraBypassBot.core.networking.exceptions import NetworkCloudflareBlock
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -57,7 +57,7 @@ class TestResolverModuleLayout(unittest.TestCase):
 class TestMediaFireCassette(unittest.IsolatedAsyncioTestCase):
     async def test_replays_recorded_flow_offline(self):
         cassette = ResolverCassette.load(FIXTURES / "mediafire" / "basic.json")
-        with patch("FZBypass.bypass.ddl.cf.get", side_effect=cassette.get):
+        with patch("VexoraBypassBot.bypass.ddl.cf.get", side_effect=cassette.get):
             result = await mediafire(cassette.fixture["input_url"])
 
         self.assertEqual(result, cassette.fixture["expected_result"])
@@ -67,7 +67,7 @@ class TestMediaFireCassette(unittest.IsolatedAsyncioTestCase):
         cassette = ResolverCassette.load(FIXTURES / "mediafire" / "basic.json")
         cassette._exchanges[1]["response"]["body_text"] = "<html>changed form</html>"
         with (
-            patch("FZBypass.bypass.ddl.cf.get", side_effect=cassette.get),
+            patch("VexoraBypassBot.bypass.ddl.cf.get", side_effect=cassette.get),
             self.assertRaises(ResolverStepError) as raised,
         ):
             await mediafire(cassette.fixture["input_url"])
@@ -89,11 +89,11 @@ class TestPixeldrainResolver(unittest.IsolatedAsyncioTestCase):
                 session.get.return_value = response
                 with (
                     patch(
-                        "FZBypass.bypass.hosters.pixeldrain.cSession",
+                        "VexoraBypassBot.bypass.hosters.pixeldrain.cSession",
                         return_value=session,
                     ) as session_factory,
                     patch(
-                        "FZBypass.bypass.ddl.Config.next_proxy",
+                        "VexoraBypassBot.bypass.ddl.Config.next_proxy",
                         return_value="http://proxy",
                     ),
                 ):
@@ -121,8 +121,8 @@ class TestPixeldrainResolver(unittest.IsolatedAsyncioTestCase):
         session.get.return_value = response
 
         with (
-            patch("FZBypass.bypass.hosters.pixeldrain.cSession", return_value=session),
-            patch("FZBypass.bypass.ddl.Config.next_proxy", return_value=None),
+            patch("VexoraBypassBot.bypass.hosters.pixeldrain.cSession", return_value=session),
+            patch("VexoraBypassBot.bypass.ddl.Config.next_proxy", return_value=None),
         ):
             result = await pixeldrain("https://pixeldrain.com/l/list-id")
 
@@ -270,7 +270,7 @@ class TestVplinkResolver(unittest.IsolatedAsyncioTestCase):
             content=f'{{"url":"{dest}"}}'.encode(),
         )
 
-        with patch("FZBypass.bypass.shorteners.vplink.cSession", return_value=session):
+        with patch("VexoraBypassBot.bypass.shorteners.vplink.cSession", return_value=session):
             result = await vplink(short_url)
 
         self.assertEqual(result, dest)
@@ -298,7 +298,7 @@ class TestVplinkResolver(unittest.IsolatedAsyncioTestCase):
             ),
         ]
 
-        with patch("FZBypass.bypass.shorteners.vplink.cSession", return_value=session):
+        with patch("VexoraBypassBot.bypass.shorteners.vplink.cSession", return_value=session):
             result = await vplink(short_url)
 
         self.assertEqual(result, dest)
@@ -324,7 +324,7 @@ class TestGDFlixCassette(unittest.IsolatedAsyncioTestCase):
                 cassette._position += 1
                 return FakeResponse(exchange["response"])
 
-        with patch("FZBypass.bypass.ddl_sites.gdflix.cSession", return_value=FakeSession()):
+        with patch("VexoraBypassBot.bypass.ddl_sites.gdflix.cSession", return_value=FakeSession()):
             result = await gdflix(cassette.fixture["input_url"])
 
         self.assertIn("Instant DL", result)
@@ -473,7 +473,7 @@ class TestCyberLoomResolver(unittest.IsolatedAsyncioTestCase):
         session = MagicMock()
         session.get.side_effect = [response, final_response]
 
-        with patch("FZBypass.bypass.shorteners.cyberloom.Session", return_value=session):
+        with patch("VexoraBypassBot.bypass.shorteners.cyberloom.Session", return_value=session):
             result = await cyberloom("https://www.cyberloom.best/l/jZh74nCt")
 
         self.assertEqual(
@@ -546,9 +546,9 @@ class TestJust2EarnResolver(unittest.IsolatedAsyncioTestCase):
         )
 
         with (
-            patch("FZBypass.bypass.ddl.cf.get", new=AsyncMock(return_value=page)),
+            patch("VexoraBypassBot.bypass.ddl.cf.get", new=AsyncMock(return_value=page)),
             patch(
-                "FZBypass.bypass.ddl.cf.post",
+                "VexoraBypassBot.bypass.ddl.cf.post",
                 new=AsyncMock(return_value=response),
             ) as post,
         ):
@@ -568,7 +568,7 @@ class TestJust2EarnResolver(unittest.IsolatedAsyncioTestCase):
     async def test_reports_cloudflare_block(self):
         with (
             patch(
-                "FZBypass.bypass.ddl.cf.get",
+                "VexoraBypassBot.bypass.ddl.cf.get",
                 new=AsyncMock(side_effect=NetworkCloudflareBlock("blocked")),
             ),
             self.assertRaisesRegex(DDLException, "page request failed"),
@@ -616,7 +616,7 @@ class TestGDShareResolver(unittest.IsolatedAsyncioTestCase):
         ajax_resp = self._make_ajax_resp(direct_url)
 
         with patch(
-            "FZBypass.bypass.ddl.http.get",
+            "VexoraBypassBot.bypass.ddl.http.get",
             new=AsyncMock(side_effect=[page_resp, gen_resp, ajax_resp]),
         ):
             result = await gcloud(source)
@@ -640,10 +640,10 @@ class TestGDShareResolver(unittest.IsolatedAsyncioTestCase):
         )
 
         with patch(
-            "FZBypass.bypass.ddl.http.get",
+            "VexoraBypassBot.bypass.ddl.http.get",
             new=AsyncMock(side_effect=[page_resp, gen_resp]),
         ), patch(
-            "FZBypass.bypass.ddl.http.post",
+            "VexoraBypassBot.bypass.ddl.http.post",
             new=AsyncMock(return_value=fp_resp),
         ):
             result = await gcloud(source)
@@ -655,7 +655,7 @@ class TestGDShareResolver(unittest.IsolatedAsyncioTestCase):
         page_resp = SimpleNamespace(status_code=404, url=source)
 
         with patch(
-            "FZBypass.bypass.ddl.http.get",
+            "VexoraBypassBot.bypass.ddl.http.get",
             new=AsyncMock(return_value=page_resp),
         ), self.assertRaisesRegex(DDLException, "not found|expired"):
             await gcloud(source)
@@ -873,7 +873,7 @@ class TestExtraFlixResolver(unittest.IsolatedAsyncioTestCase):
         """
 
         with patch(
-            "FZBypass.bypass.scrape.cf.get",
+            "VexoraBypassBot.bypass.scrape.cf.get",
             side_effect=[
                 response(movie_page),
                 response(mirror_page_480),
@@ -905,7 +905,7 @@ class TestBollyflixResolver(unittest.IsolatedAsyncioTestCase):
         </article>
         """
         with patch(
-            "FZBypass.bypass.scrape.cf.get",
+            "VexoraBypassBot.bypass.scrape.cf.get",
             return_value=SimpleNamespace(text=page, status_code=200),
         ):
             result = await bollyflix(
@@ -933,7 +933,7 @@ class TestHDWebMoviesResolver(unittest.IsolatedAsyncioTestCase):
         <a href="https://tmbcloud.lol/download/O3NDY5">Episode 2</a>
         """
         with patch(
-            "FZBypass.bypass.scrape.cf.get",
+            "VexoraBypassBot.bypass.scrape.cf.get",
             side_effect=[
                 SimpleNamespace(text=page, status_code=200),
                 SimpleNamespace(text=pack_page, status_code=200),
@@ -960,7 +960,7 @@ class TestFilmyFlyResolver(unittest.IsolatedAsyncioTestCase):
         <a href="https://ads.example/skip">Ad</a>
         """
         with patch(
-            "FZBypass.bypass.scrape.cf.get",
+            "VexoraBypassBot.bypass.scrape.cf.get",
             side_effect=[
                 SimpleNamespace(text=filmy_page, status_code=200),
                 SimpleNamespace(text=linkmake_page, status_code=200),
@@ -979,7 +979,7 @@ class TestFilmyFlyResolver(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(text=html, status_code=200)
 
         with patch(
-            "FZBypass.bypass.scrape.cf.get",
+            "VexoraBypassBot.bypass.scrape.cf.get",
             side_effect=[
                 response(
                     '<title>Pechi 2024 - FilmyFiy</title>'
@@ -999,7 +999,7 @@ class TestFilmyFlyResolver(unittest.IsolatedAsyncioTestCase):
 
     async def test_filmycab_uses_same_linkmake_flow(self):
         with patch(
-            "FZBypass.bypass.scrape.cf.get",
+            "VexoraBypassBot.bypass.scrape.cf.get",
             side_effect=[
                 SimpleNamespace(
                     text=(
@@ -1037,13 +1037,13 @@ class TestXDMovieResolver(unittest.IsolatedAsyncioTestCase):
             text="video response",
         )
         with (
-            patch("FZBypass.bypass.ddl.cf.get", return_value=response),
-            patch("FZBypass.bypass.ddl.Config.PEAK_API_KEY", "pk_test"),
+            patch("VexoraBypassBot.bypass.ddl.cf.get", return_value=response),
+            patch("VexoraBypassBot.bypass.ddl.Config.PEAK_API_KEY", "pk_test"),
             patch(
-                "FZBypass.bypass.ddl.Config.next_proxy",
+                "VexoraBypassBot.bypass.ddl.Config.next_proxy",
                 return_value="http://proxy.example:8080",
             ),
-            patch("FZBypass.bypass.ddl.ts.get", return_value=solved) as peak_get,
+            patch("VexoraBypassBot.bypass.ddl.ts.get", return_value=solved) as peak_get,
         ):
             result = await xdmovies(
                 "https://link.xdmovies.wtf/download/ADPZ7A-ND73oxfKxV9oez6RuXq2K5PxdScbt1jCPS9I"
@@ -1061,8 +1061,8 @@ class TestXDMovieResolver(unittest.IsolatedAsyncioTestCase):
             headers={"location": "https://latestnewsonline.sbs/r/yzQf2hDt"}
         )
         with (
-            patch("FZBypass.bypass.ddl.cf.get", return_value=response),
-            patch("FZBypass.bypass.ddl.Config.PEAK_API_KEY", ""),
+            patch("VexoraBypassBot.bypass.ddl.cf.get", return_value=response),
+            patch("VexoraBypassBot.bypass.ddl.Config.PEAK_API_KEY", ""),
             self.assertRaisesRegex(
                 DDLException,
                 "requires PEAK_API_KEY",
@@ -1083,7 +1083,7 @@ class TestBuzzheavierResolver(unittest.IsolatedAsyncioTestCase):
             }
         )
         with patch(
-            "FZBypass.bypass.ddl.http.get",
+            "VexoraBypassBot.bypass.ddl.http.get",
             return_value=response,
         ) as get:
             result = await buzzheavier("https://buzzheavier.com/9rn6r01g0vbf")
@@ -1124,12 +1124,12 @@ class TestVikingFileResolver(unittest.IsolatedAsyncioTestCase):
                 return response
 
         with (
-            patch("FZBypass.bypass.ddl.Config.PEAK_API_KEY", "pk_test"),
+            patch("VexoraBypassBot.bypass.ddl.Config.PEAK_API_KEY", "pk_test"),
             patch(
-                "FZBypass.bypass.ddl.Config.next_proxy",
+                "VexoraBypassBot.bypass.ddl.Config.next_proxy",
                 return_value="http://proxy.example:8080",
             ),
-            patch("FZBypass.bypass.hosters.vikingfile.Session", FakeSession),
+            patch("VexoraBypassBot.bypass.hosters.vikingfile.Session", FakeSession),
         ):
             result = await vikingfile("https://vikingfile.com/f/jYsngeyFfb")
 
@@ -1162,7 +1162,7 @@ class TestExtraLinkResolver(unittest.IsolatedAsyncioTestCase):
                     {"Location": "https://cdn.example/file.zip"},
                 )
 
-        with patch("FZBypass.bypass.hosters.extralink.Session", FakeSession):
+        with patch("VexoraBypassBot.bypass.hosters.extralink.Session", FakeSession):
             result = await extralink(
                 "https://extralink.cc/file/AbuODpxJSw0n37q"
             )
@@ -1179,7 +1179,7 @@ class TestLinkshubResolver(unittest.IsolatedAsyncioTestCase):
             <a href="https://hubdrive.pics/file/5389514508">HubDrive</a>
             """
         )
-        with patch("FZBypass.bypass.scrape.cf.get", return_value=response):
+        with patch("VexoraBypassBot.bypass.scrape.cf.get", return_value=response):
             result = await linkshub(
                 "https://links.linkshub.fun/view/1N6DOzQEHb"
             )
@@ -1201,7 +1201,7 @@ class TestKatLinksResolver(unittest.IsolatedAsyncioTestCase):
             </article>
             """
         )
-        with patch("FZBypass.bypass.scrape.cf.get", return_value=response):
+        with patch("VexoraBypassBot.bypass.scrape.cf.get", return_value=response):
             result = await katlinks("https://katlinks.in/archives/80838")
 
         self.assertIn("https://send.now/3ls5sfv49ao", result)
@@ -1218,7 +1218,7 @@ class TestHubCDNResolver(unittest.IsolatedAsyncioTestCase):
                 'aHR0cHM6Ly9odWJjZG4uY2x1Yi9kbC8/bGluaz1odHRwczovL3B1Yi1jMGJjN2Q2OGJlMTY0NDA1ODk0NDY4YWFlOTVjZmY4Zi5yMi5kZXYvZjVmOWYxMGIwNjgzNzVhMDYwYTU5ZDkzOTM2ZjQyYmY=";'
             )
         )
-        with patch("FZBypass.bypass.ddl.cf.get", return_value=response):
+        with patch("VexoraBypassBot.bypass.ddl.cf.get", return_value=response):
             result = await hubcdn(
                 "https://hubcdn.club/file/8FkCRe2AAUFgEb8VJgntdxW7V"
             )
@@ -1248,7 +1248,7 @@ class TestVCloudResolver(unittest.IsolatedAsyncioTestCase):
             )
         )
         with patch(
-            "FZBypass.bypass.ddl.cf.get",
+            "VexoraBypassBot.bypass.ddl.cf.get",
             side_effect=[first, second],
         ):
             result = await vcloud("https://vcloud.fit/-cowx63waadr3xw")

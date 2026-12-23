@@ -1,11 +1,11 @@
 <div align="center">
     <a href="https://github.com/MeherMankar">
         <kbd>
-            <img width="250" src="https://graph.org/file/80f677693ae80cbd8707e.jpg" alt="FZ Bypass Logo">
+            VexoraBypassBot
         </kbd>
     </a>
 
-## ***FZBypassBot***
+## ***VexoraBypassBot***
 
 <i>A **Fast, Async, Multi-Threaded Bypass Telegram Bot** for mass-bypassing shorteners and extracting direct download links.</i>
 
@@ -185,11 +185,13 @@ Contributor instructions for adding fixtures and running manual checks are in
 
 ### Session database recovery
 
-If startup reports `sqlite3.OperationalError: no such table: version`, stop the
-bot and preserve the existing session files by renaming `FZ.session`,
-`FZ.session-shm`, and `FZ.session-wal` together (only files that exist). Start
-the bot again to create a fresh bot session. Do not remove WAL/SHM files while
-the bot is running; SQLite uses them to recover pending database changes.
+When upgrading from FZBypassBot, stop the bot and rename `FZ.session` to
+`VexoraBypassBot.session`. Rename any matching `FZ.session-shm` and
+`FZ.session-wal` files to the corresponding `VexoraBypassBot` names as well;
+only rename files that exist. If startup reports
+`sqlite3.OperationalError: no such table: version`, move the new session files
+aside and start the bot again to create a fresh session. Do not move WAL/SHM
+files while the bot is running; SQLite uses them to recover pending changes.
 
 ---
 
@@ -280,7 +282,7 @@ Set `TERA_COOKIE` to your Terabox `ndus` cookie value.
 
 ### Render / Koyeb / Heroku
 Use [pyTele-Loader](https://github.com/SilentDemonSD/pyTele-Loader):
-- `REPO_URL`: `https://github.com/MeherMankar/FZBypassBot`
+- `REPO_URL`: `https://github.com/MeherMankar/VexoraBypassBot`
 - `REPO_BRANCH`: `main`
 - `START_CMD`: `bash start.sh`
 
@@ -288,15 +290,15 @@ On Render/Koyeb deploy as a **Web Service** — the bot serves a health page on 
 API keys and site watchers share one database. SQLite is the default; set
 `DATABASE_URL` (or `NEON_DATABASE_URL`) to a Neon PostgreSQL connection string
 to use Neon instead. If using SQLite on an ephemeral host, attach persistent
-storage and set `FZBYPASS_DB_PATH` to a file on that volume (for example,
+storage and set `VEXORABYPASSBOT_DB_PATH` to a file on that volume (for example,
 `/data/api_keys.db`) to retain data across container replacements.
 
 ### VPS / Docker
 ```bash
-git clone https://github.com/MeherMankar/FZBypassBot && cd FZBypassBot
-docker build . -t fzbypass
-docker volume create fzbypass-data
-docker run -v fzbypass-data:/data -e FZBYPASS_DB_PATH=/data/api_keys.db fzbypass
+git clone https://github.com/MeherMankar/VexoraBypassBot && cd VexoraBypassBot
+docker build . -t vexorabypassbot
+docker volume create vexorabypassbot-data
+docker run -v vexorabypassbot-data:/data -e VEXORABYPASSBOT_DB_PATH=/data/api_keys.db vexorabypassbot
 ```
 
 ---
@@ -330,7 +332,7 @@ Copy `sample_config.env` → `config.env` and fill in:
 | `DIRECT_INDEX` | ➖ | GDrive fast index URL |
 | `PORT` | ➖ | Health server port, default `8080` |
 | `DATABASE_URL` / `NEON_DATABASE_URL` | ➖ | PostgreSQL connection URL (e.g. Neon); when set, use PostgreSQL instead of SQLite |
-| `FZBYPASS_DB_PATH` | ➖ | SQLite database path; use a persistent volume path on ephemeral hosts |
+| `VEXORABYPASSBOT_DB_PATH` | ➖ | SQLite database path; use a persistent volume path on ephemeral hosts |
 | `UPSTREAM_REPO` | ➖ | Fork URL for auto-update |
 | `UPSTREAM_BRANCH` | ➖ | Branch for auto-update, default `main` |
 | `GOFILE_WT_SALT` | ➖ | Override gofile.io websiteToken salt if rotated |

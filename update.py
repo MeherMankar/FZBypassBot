@@ -47,7 +47,7 @@ except ImportError:
 def _conf(key: str, default: str = "") -> str:
     return getattr(_cfg, key, None) or os.getenv(key, default)
 
-UPSTREAM_REPO   = _conf("UPSTREAM_REPO",   "https://github.com/MeherMankar/FZBypassBot")
+UPSTREAM_REPO   = _conf("UPSTREAM_REPO",   "https://github.com/MeherMankar/VexoraBypassBot")
 UPSTREAM_BRANCH = _conf("UPSTREAM_BRANCH", "main")
 
 if not UPSTREAM_REPO:
@@ -76,8 +76,8 @@ else:
 
     # Set local (repo-level) identity so git doesn't complain in
     # environments without a global git config.
-    _run("git", "config", "--local", "user.email", "bot@fzbypass.local")
-    _run("git", "config", "--local", "user.name",  "FZBypassBot")
+    _run("git", "config", "--local", "user.email", "bot@vexorabypassbot.local")
+    _run("git", "config", "--local", "user.name",  "VexoraBypassBot")
 
     # Fetch the upstream branch (no --depth to preserve full history)
     fetch = _run("git", "fetch", "upstream", UPSTREAM_BRANCH, "--quiet")
