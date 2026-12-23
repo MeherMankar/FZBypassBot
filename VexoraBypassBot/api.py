@@ -122,6 +122,56 @@ def _serialise(result: Any) -> str:
     return str(result)
 
 
+def _extract_labelled_links(raw_html: str) -> list[dict]:
+    """
+    Extract DDL hub links from scraper HTML output along with their per-link labels.
+
+    Scraper HTML looks like:
+        <b>Movie.Title.1080p.Hindi.WEB-DL</b>
+        <a href="https://nexdrive.beer/abc">Download</a>
+
+    Returns a list of {"url": "...", "label": "..."} dicts.
+    The label is the text of the nearest preceding <b> tag that looks like a
+    filename or quality descriptor (not a movie title heading).
+    Falls back to returning {"url": "...", "label": ""} when no label is found.
+    """
+    import re as _re
+
+    # Match pairs of <b>label</b> ... <a href="url">
+    # The <b> tag immediately before an <a href> is the per-link label
+    pattern = _re.compile(
+        r'<b>([^<]{3,200})</b>[^<]*(?:<[^/][^>]*>[^<]*</[^>]+>[^<]*)*'
+        r'<a\s+href="(https?://[^"]+)"',
+        _re.DOTALL | _re.IGNORECASE,
+    )
+
+    results: list[dict] = []
+    seen_urls: set[str] = set()
+
+    for m in pattern.finditer(raw_html):
+        label_raw = m.group(1).strip()
+        url = m.group(2).strip()
+        if url in seen_urls:
+            continue
+        # Skip labels that look like movie title headings (contain emoji or start with 🎬)
+        if "\U0001f3ac" in label_raw or label_raw.startswith("<"):
+            label = ""
+        else:
+            # Clean HTML entities and tags from label
+            label = _re.sub(r"<[^>]+>", "", label_raw).replace("&amp;", "&").strip()
+        seen_urls.add(url)
+        results.append({"url": url, "label": label})
+
+    # Fallback: if pattern didn't match anything, just extract plain hrefs
+    if not results:
+        for url in _re.findall(r'href="(https?://[^"]+)"', raw_html):
+            if url not in seen_urls:
+                seen_urls.add(url)
+                results.append({"url": url, "label": ""})
+
+    return results
+
+
 def _resolve_links(intermediate_urls: list[str], loop: asyncio.AbstractEventLoop) -> list[str]:
     """
     Resolve a list of intermediate DDL hub URLs (nexdrive, hubcloud, etc.) to their
@@ -326,17 +376,19 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return
 
             results = []
-            import re as _re
             for url, outcome in zip(candidate_urls, outcomes):
                 if isinstance(outcome, Exception):
                     continue  # skip failures silently
                 raw = _serialise(outcome)
-                intermediate = _re.findall(r'href="(https?://[^"]+)"', raw)
-                if intermediate:
+                labelled = _extract_labelled_links(raw)
+                if labelled:
                     site = url.split("/")[2].split(".")[0]
                     results.append({
                         "site": site, "page_url": url, "title": title, "year": year,
-                        "ok": True, "links": intermediate, "raw": raw,
+                        "ok": True,
+                        "links": [item["url"] for item in labelled],
+                        "link_labels": labelled,
+                        "raw": raw,
                     })
 
             if not results:
@@ -423,7 +475,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 _json_response(self, 500, {"ok": False, "error": f"Bypass failed: {e}"})
                 return
 
-            # Step 3: return raw intermediate hub URLs in links[] for client-side resolution
+            # Step 3: return labelled intermediate hub URLs for client-side resolution
             output = []
             for hit, bypass_result in zip(hits, bypass_results):
                 if isinstance(bypass_result, Exception):
@@ -438,16 +490,15 @@ class ApiHandler(BaseHTTPRequestHandler):
                     })
                 else:
                     raw = _serialise(bypass_result)
-                    # Extract intermediate DDL hub URLs from the HTML result
-                    import re as _re
-                    intermediate = _re.findall(r'href="(https?://[^"]+)"', raw)
+                    labelled = _extract_labelled_links(raw)
                     output.append({
                         "site": hit.site,
                         "page_url": hit.url,
                         "title": hit.title,
                         "year": hit.year,
-                        "ok": len(intermediate) > 0,
-                        "links": intermediate,
+                        "ok": len(labelled) > 0,
+                        "links": [item["url"] for item in labelled],
+                        "link_labels": labelled,
                         "raw": raw,
                     })
 
