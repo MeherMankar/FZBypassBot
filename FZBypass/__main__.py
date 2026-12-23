@@ -92,6 +92,9 @@ async def main():
     Thread(target=serve_health, daemon=True).start()
     asyncio.create_task(_keep_alive())
     Config.WEBSHARE_MANAGER.start_background_refresher()
+    # Seed API key from env var (for Render/Koyeb where SQLite resets on deploy)
+    from FZBypass.core.api_keys import seed_key_from_env
+    seed_key_from_env()
     while True:
         try:
             await Bypass.start()

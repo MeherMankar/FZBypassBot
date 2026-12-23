@@ -63,6 +63,31 @@ def _init_db() -> None:
 _init_db()
 
 
+def seed_key_from_env() -> None:
+    """
+    If FZBYPASS_SEED_API_KEY is set, ensure it exists in the database.
+    Useful for Render/Koyeb deployments where SQLite resets on redeploy —
+    set this env var to the same key Mov4u uses so it auto-provisions.
+    """
+    import os as _os
+    seed = _os.environ.get("FZBYPASS_SEED_API_KEY", "").strip()
+    if not seed:
+        return
+    with _lock, closing(_connect()) as con:
+        existing = con.execute(
+            f"SELECT 1 FROM api_keys WHERE key = {_PLACEHOLDER}", (seed,)
+        ).fetchone()
+        if not existing:
+            con.execute(
+                "INSERT INTO api_keys (key, label, created_at, expires_at) "
+                f"VALUES ({', '.join([_PLACEHOLDER] * 4)})",
+                (seed, "seed_key", int(time.time()), None),
+            )
+            con.commit()
+            from FZBypass import LOGGER
+            LOGGER.info("api_keys: seeded key from FZBYPASS_SEED_API_KEY")
+
+
 # ── Write operations ───────────────────────────────────────────────────────────
 
 def create_key(label: str, expires_in_days: Optional[int] = None) -> str:
