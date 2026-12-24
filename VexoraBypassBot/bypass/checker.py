@@ -321,7 +321,9 @@ async def direct_link_checker(link, onlylink=False):
         blink = await hubcdn(link)
     elif _is_provider_url(link, "vcloud"):
         blink = await vcloud(link)
-    elif _is_provider_url(link, "bit", "tinyurl", "shorturl", "t") or (
+    elif _is_provider_url(link, "tinyurl"):
+        return await tinyurl(link)
+    elif _is_provider_url(link, "bit", "shorturl", "t") or (
         domain and ".short." in domain
     ):
         blink = await shorter(link)
