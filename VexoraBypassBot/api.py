@@ -176,7 +176,6 @@ def _resolve_links(intermediate_urls: list[str], loop: asyncio.AbstractEventLoop
     """
     Resolve a list of intermediate DDL hub URLs (nexdrive, hubcloud, etc.) to their
     final CDN/direct download URLs by running direct_link_checker() on each concurrently.
-
     Returns a flat list of resolved URL strings. Failed resolutions are silently skipped.
     """
     from VexoraBypassBot.bypass.checker import direct_link_checker
@@ -197,7 +196,7 @@ def _resolve_links(intermediate_urls: list[str], loop: asyncio.AbstractEventLoop
     final: list[str] = []
     for outcome in outcomes:
         if isinstance(outcome, Exception):
-            continue  # skip failed resolutions silently
+            continue
         if isinstance(outcome, list):
             for item in outcome:
                 s = str(item).strip()
@@ -208,6 +207,56 @@ def _resolve_links(intermediate_urls: list[str], loop: asyncio.AbstractEventLoop
             if s.startswith("http"):
                 final.append(s)
     return final
+
+
+def _resolve_labelled_links(
+    labelled: list[dict],
+    loop: asyncio.AbstractEventLoop,
+) -> list[dict]:
+    """
+    For each {"url": intermediate_url, "label": label}, resolve the URL to its
+    final CDN link via direct_link_checker(). If resolution fails or the URL is
+    already a direct CDN link (not an intermediate hub), keep it as-is.
+    Returns a new list of {"url": final_url, "label": label} dicts.
+    """
+    import re as _re
+
+    # Domains that are already final CDN / direct file hosts — no resolution needed
+    _DIRECT_CDN_PATTERNS = (
+        "googleusercontent.com",
+        "googlevideo.com",
+        "storage.googleapis.com",
+        "drive.google.com",
+        "pixeldrain.com",
+        "mediafire.com",
+        "buzzheavier.com",
+    )
+
+    def _is_already_direct(url: str) -> bool:
+        try:
+            from urllib.parse import urlparse as _up
+            host = _up(url).hostname or ""
+            return any(pat in host for pat in _DIRECT_CDN_PATTERNS)
+        except Exception:
+            return False
+
+    to_resolve = [(i, item) for i, item in enumerate(labelled) if not _is_already_direct(item["url"])]
+    keep_as_is = [(i, item) for i, item in enumerate(labelled) if _is_already_direct(item["url"])]
+
+    if not to_resolve:
+        return labelled
+
+    urls_to_resolve = [item["url"] for _, item in to_resolve]
+    resolved_urls = _resolve_links(urls_to_resolve, loop)
+
+    result: list[dict] = list(labelled)  # copy
+
+    # Replace intermediate URLs with their resolved CDN URLs
+    for (orig_idx, orig_item), resolved_url in zip(to_resolve, resolved_urls):
+        if resolved_url and resolved_url != orig_item["url"]:
+            result[orig_idx] = {"url": resolved_url, "label": orig_item["label"]}
+
+    return result
 
 
 # ── Request handler ────────────────────────────────────────────────────────────
@@ -493,15 +542,17 @@ class ApiHandler(BaseHTTPRequestHandler):
                 else:
                     raw = _serialise(bypass_result)
                     labelled = _extract_labelled_links(raw)
+                    # Resolve nexdrive/hubcloud hrefs → final CDN URLs; keep googleusercontent as-is
+                    resolved = _resolve_labelled_links(labelled, loop) if labelled else []
                     output.append({
                         "site": hit.site,
                         "page_url": hit.url,
                         "title": hit.title,
                         "clean_title": hit.clean_title,
                         "year": hit.year,
-                        "ok": len(labelled) > 0,
-                        "links": [item["url"] for item in labelled],
-                        "link_labels": labelled,
+                        "ok": len(resolved) > 0,
+                        "links": [item["url"] for item in resolved],
+                        "link_labels": resolved,
                         "raw": raw,
                     })
 
