@@ -8,21 +8,22 @@ GitHub:   https://github.com/chris124567/cfsolve
 cfsolve-python performs a full native reverse-engineered HTTP solve:
   proof-of-work + fingerprint bundle — no browser, no external API.
 
-Usage
-------
-    from VexoraBypassBot.core.networking.turnstile_solver import solve_turnstile_local
-
-    token = await solve_turnstile_local(
-        sitekey="0x4AAAAAAAxxxxxxx",
-        page_url="https://new3.drivehub.dad/file/8578030",
-        proxy="http://user:pass@host:port",  # optional
-    )
+API (confirmed v0.1.5)
+-----------------------
+    browser = Browser.impersonate("safari-26-ios")  # or "chrome-149-linux"
+    token   = await browser.solve_turnstile(
+                  url,                    # page URL containing the widget
+                  widget=Widget(sitekey), # explicit sitekey (blank-page mode)
+                  options=Options(proxy)  # optional proxy
+              )
+    # token is a string like "0.ABC123..."
 
 Availability
 ------------
-cfsolve-python has no Windows wheel. On Windows (dev machine) this module
-raises DDLException immediately so callers fall back to Peak.fo.
-On Linux (Render/Docker) it works natively — no extra setup required.
+cfsolve-python has no Windows wheel — only Linux x86_64 (manylinux_2_28).
+On Windows (dev machine) this module raises DDLException immediately so
+callers fall back to Peak.fo.  On Linux (Render/Docker/WSL) it works
+natively with no extra setup.
 """
 from __future__ import annotations
 
@@ -63,42 +64,32 @@ async def solve_turnstile_local(
     """
     if not _cfsolve_available():
         raise DDLException(
-            "cfsolve-python is not installed or has no wheel for this platform. "
-            "Install it on Linux with: pip install cfsolve-python"
+            "cfsolve-python is not installed or has no wheel for this platform "
+            "(Linux x86_64 only). Install with: pip install cfsolve-python"
         )
 
-    try:
-        from cfsolve import Browser, Profile, Options, Turnstile, PageSource, Widget
-    except ImportError as e:
-        raise DDLException(f"cfsolve import failed: {e}") from e
+    from cfsolve import Browser, Options, Widget
 
     async def _solve() -> str:
-        # Use Safari iOS profile — more successful than Chrome on most sites
-        try:
-            browser = Browser.impersonate(Profile.SAFARI_26_IOS)
-        except Exception:
-            browser = Browser.impersonate(Profile.CHROME_149_LINUX)
+        # Safari iOS profile passes more Turnstile checks than Chrome on most DDL sites
+        browser = Browser.impersonate("safari-26-ios")
 
-        opts = Options()
-        if proxy:
-            opts = Options(proxy=proxy)
+        opts = Options(proxy=proxy) if proxy else Options()
 
-        # Use blank-page mode with explicit sitekey — fastest path
-        try:
-            from cfsolve import Turnstile, PageSource, Widget
-            turnstile = Turnstile(
-                url=page_url,
-                page=PageSource.Blank,
-                widget=Widget(sitekey=sitekey),
-            )
-            token = await browser.solve_turnstile(turnstile, opts)
-        except Exception:
-            # Fallback: let cfsolve navigate to the page and find the sitekey itself
-            outcome = await browser.solve(page_url, opts)
-            token = getattr(outcome, "token", None) or getattr(outcome, "clearance", None)
+        # Blank-page mode: inject widget with known sitekey — fastest and most reliable
+        widget = Widget(sitekey=sitekey)
+        result = await browser.solve_turnstile(page_url, widget=widget, options=opts)
+
+        # result is either a str token directly or an Outcome object
+        if isinstance(result, str):
+            token = result
+        else:
+            token = getattr(result, "token", None) or getattr(result, "clearance", None)
 
         if not token:
-            raise DDLException("cfsolve-python: solve returned empty token")
+            raise DDLException(
+                f"cfsolve-python: solve_turnstile returned empty result: {result!r}"
+            )
         return token
 
     try:
