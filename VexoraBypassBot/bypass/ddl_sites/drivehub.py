@@ -85,57 +85,72 @@ async def drivehub(url: str) -> str:
 
     if not sitekey:
         snippet = html[:600].replace("\n", " ")
-        raise DDLException(
-            f"DriveHub: Turnstile parameters not found "
-            f"(sitekey=✗, pageToken={'✓' if page_token else '✗'}) — "
-            f"page snippet: {snippet[:200]}"
-        )
-    if not page_token:
-        snippet = html[:600].replace("\n", " ")
-        raise DDLException(
-            f"DriveHub: pageToken not found (sitekey=✓) — "
-            f"page snippet: {snippet[:200]}"
-        )
-
-    # ── Steps 3–5: solve Turnstile locally + verify + resolve mirror ─────────
-    # Try local cfsolve first; fall back to Peak.fo if not configured.
-    try:
-        from VexoraBypassBot.core.networking.turnstile_solver import solve_turnstile_local
-        token = await solve_turnstile_local(
-            sitekey=sitekey,
-            page_url=final_url,
-            proxy=proxy,
-            timeout=60.0,
-        )
-    except DDLException as local_err:
-        # cfsolve not configured or failed — try Peak.fo as fallback
-        if not Config.PEAK_API_KEY:
+        # Check if captcha is disabled on this file (site calls onTurnstileSuccess('') automatically)
+        captcha_off = bool(_re.search(
+            r"onTurnstileSuccess\s*\(\s*['\"]['\"]",  # onTurnstileSuccess('')
+            html, _re.IGNORECASE,
+        ))
+        if captcha_off:
+            from VexoraBypassBot import LOGGER
+            LOGGER.info(f"[drivehub] captcha disabled for {final_url} — using empty token")
+            # Fall through with empty token
+            token_to_use = ""
+        else:
             raise DDLException(
-                f"DriveHub: local Turnstile solver failed ({local_err}) and "
-                "PEAK_API_KEY is not configured as fallback. "
-                "Either set CFSOLVE_BIN or set PEAK_API_KEY."
-            ) from local_err
-        # Peak.fo fallback (synchronous, run in thread)
-        def _peak_solve() -> str:
-            session = Session()
-            if proxy:
-                session.proxies.update({"http": proxy, "https": proxy})
-            session.headers.update({"User-Agent": _MOBILE_UA})
-            peak = session.post(
-                "https://api.peak.fo/solve",
-                headers={"X-API-Key": Config.PEAK_API_KEY},
-                json={"task_type": "turnstiletask", "url": final_url, "sitekey": sitekey, "proxy": proxy},
-                timeout=90,
+                f"DriveHub: Turnstile parameters not found "
+                f"(sitekey=✗, pageToken={'✓' if page_token else '✗'}) — "
+                f"page snippet: {snippet[:200]}"
             )
-            peak.raise_for_status()
-            peak_data = peak.json()
-            t = (peak_data.get("data") or {}).get("token")
-            if not peak_data.get("success") or not t:
-                if peak_data.get("error_code") == "challenge_flagged" and proxy:
-                    Config.ban_proxy(proxy)
-                raise DDLException(f"DriveHub: Peak fallback failed — {peak_data.get('error', peak_data)}")
-            return t
-        token = await _to_thread(_peak_solve)
+    else:
+        token_to_use = None  # will be filled by Turnstile solve below
+
+    if token_to_use is None:  # sitekey was found — need to solve Turnstile
+        if not page_token:
+            snippet = html[:600].replace("\n", " ")
+            raise DDLException(
+                f"DriveHub: pageToken not found (sitekey=✓) — "
+                f"page snippet: {snippet[:200]}"
+            )
+
+        # ── Steps 3–5: solve Turnstile locally + verify + resolve mirror ─────────
+        # Try local cfsolve first; fall back to Peak.fo if not configured.
+        try:
+            from VexoraBypassBot.core.networking.turnstile_solver import solve_turnstile_local
+            token_to_use = await solve_turnstile_local(
+                sitekey=sitekey,
+                page_url=final_url,
+                proxy=proxy,
+                timeout=60.0,
+            )
+        except DDLException as local_err:
+            # cfsolve not configured or failed — try Peak.fo as fallback
+            if not Config.PEAK_API_KEY:
+                raise DDLException(
+                    f"DriveHub: local Turnstile solver failed ({local_err}) and "
+                    "PEAK_API_KEY is not configured as fallback. "
+                    "Either set CFSOLVE_BIN or set PEAK_API_KEY."
+                ) from local_err
+            # Peak.fo fallback (synchronous, run in thread)
+            def _peak_solve() -> str:
+                session = Session()
+                if proxy:
+                    session.proxies.update({"http": proxy, "https": proxy})
+                session.headers.update({"User-Agent": _MOBILE_UA})
+                peak = session.post(
+                    "https://api.peak.fo/solve",
+                    headers={"X-API-Key": Config.PEAK_API_KEY},
+                    json={"task_type": "turnstiletask", "url": final_url, "sitekey": sitekey, "proxy": proxy},
+                    timeout=90,
+                )
+                peak.raise_for_status()
+                peak_data = peak.json()
+                t = (peak_data.get("data") or {}).get("token")
+                if not peak_data.get("success") or not t:
+                    if peak_data.get("error_code") == "challenge_flagged" and proxy:
+                        Config.ban_proxy(proxy)
+                    raise DDLException(f"DriveHub: Peak fallback failed — {peak_data.get('error', peak_data)}")
+                return t
+            token_to_use = await _to_thread(_peak_solve)
 
     def _run_sync(ts_token: str) -> str:
         session = Session()
@@ -191,4 +206,4 @@ async def drivehub(url: str) -> str:
         except Exception as e:
             raise DDLException(f"DriveHub: {type(e).__name__}") from e
 
-    return await _to_thread(_run_sync, token)
+    return await _to_thread(_run_sync, token_to_use)

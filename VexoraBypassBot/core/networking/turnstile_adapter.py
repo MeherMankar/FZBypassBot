@@ -98,14 +98,18 @@ async def _solve_turnstile(sitekey: str, page_url: str, proxy: str | None) -> st
     Solve a Turnstile challenge: local cfsolve first, Peak.fo as fallback.
     Returns the token string.
     """
+    from VexoraBypassBot import LOGGER
     from VexoraBypassBot.core.exceptions import DDLException
     from VexoraBypassBot.core.networking.turnstile_solver import solve_turnstile_local
 
     # 1. Try local cfsolve
+    LOGGER.debug("[turnstile] trying local cfsolve solver")
     try:
-        return await solve_turnstile_local(sitekey=sitekey, page_url=page_url, proxy=proxy)
+        token = await solve_turnstile_local(sitekey=sitekey, page_url=page_url, proxy=proxy)
+        LOGGER.info(f"[turnstile] local cfsolve succeeded for {page_url}")
+        return token
     except DDLException as local_err:
-        LOGGER.debug("cfsolve failed (%s), trying Peak.fo fallback", local_err)
+        LOGGER.debug(f"[turnstile] cfsolve failed ({local_err}), trying Peak.fo fallback")
 
     # 2. Peak.fo fallback
     from VexoraBypassBot import Config
@@ -147,23 +151,29 @@ async def _get_via_scraper(
              inject token, re-fetch.
     Fallback: cloudscraper-turnstile (Peak.fo).
     """
+    from VexoraBypassBot import LOGGER
     from VexoraBypassBot.core.exceptions import DDLException
     from VexoraBypassBot.core.networking.turnstile_solver import solve_turnstile_local
     from VexoraBypassBot.core.networking import cf, http
+
+    LOGGER.debug(f"[turnstile] fetching page: {url}")
 
     # Step 1: fetch the page to get the sitekey
     try:
         page_resp = await cf.get(url, headers=headers, cookies=cookies,
                                   allow_redirects=allow_redirects, timeout=timeout)
         html = page_resp.text or ""
-    except Exception:
+    except Exception as e:
+        LOGGER.debug(f"[turnstile] initial page fetch failed: {e}")
         html = ""
 
     # Step 2: try local cfsolve if we got a page with a sitekey
     if html:
         try:
             sitekey = _get_sitekey_from_page(html, url)
+            LOGGER.info(f"[turnstile] found sitekey={sitekey[:24]}… on {url}, solving locally")
             token = await solve_turnstile_local(sitekey=sitekey, page_url=url, proxy=proxy)
+            LOGGER.info(f"[turnstile] local solve succeeded, re-fetching page")
 
             # Step 3: re-fetch with the token injected as a form field / cookie
             merged_cookies = dict(cookies or {})
@@ -171,11 +181,14 @@ async def _get_via_scraper(
             resp = await cf.get(url, headers=headers, cookies=merged_cookies,
                                  allow_redirects=allow_redirects, timeout=timeout)
             if resp.status_code not in (403, 503):
+                LOGGER.info(f"[turnstile] page fetch with token succeeded (HTTP {resp.status_code})")
                 return resp
+            LOGGER.warning(f"[turnstile] page still returned HTTP {resp.status_code} after token inject")
         except (DDLException, NetworkConnectionError) as local_err:
-            LOGGER.debug("Local Turnstile solve failed for %s: %s", url, local_err)
+            LOGGER.warning(f"[turnstile] local solve failed for {url}: {local_err}")
 
     # Step 4: Peak.fo fallback via cloudscraper-turnstile
+    LOGGER.debug(f"[turnstile] falling back to Peak.fo for {url}")
     from VexoraBypassBot import Config
     if not Config.PEAK_API_KEY:
         raise NetworkConnectionError(
@@ -206,10 +219,12 @@ async def _get_via_scraper(
     try:
         async with _TS_SEMAPHORE:
             r = await asyncio.to_thread(_scraper_get)
+        LOGGER.info(f"[turnstile] Peak.fo succeeded for {url} (HTTP {r.status_code})")
         return _to_response(r)
     except NetworkConnectionError:
         raise
     except Exception as exc:
+        LOGGER.warning(f"[turnstile] Peak.fo failed for {url}: {exc}")
         _raise_from_requests_exc(exc, url)
 
 

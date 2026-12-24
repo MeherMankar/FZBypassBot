@@ -28,9 +28,12 @@ natively with no extra setup.
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Optional
 
 from VexoraBypassBot.core.exceptions import DDLException
+
+_TAG = "[turnstile_solver]"
 
 
 def _cfsolve_available() -> bool:
@@ -62,7 +65,13 @@ async def solve_turnstile_local(
     Raises:
         DDLException on failure or if cfsolve-python is not available
     """
+    from VexoraBypassBot import LOGGER
+
     if not _cfsolve_available():
+        LOGGER.debug(
+            f"{_TAG} cfsolve-python not available on this platform "
+            "(Linux x86_64 only) — caller should fall back to Peak.fo"
+        )
         raise DDLException(
             "cfsolve-python is not installed or has no wheel for this platform "
             "(Linux x86_64 only). Install with: pip install cfsolve-python"
@@ -70,14 +79,23 @@ async def solve_turnstile_local(
 
     from cfsolve import Browser, Options, Widget
 
+    proxy_display = proxy.split("@")[-1] if proxy else "none"
+    LOGGER.info(
+        f"{_TAG} starting local solve — "
+        f"sitekey={sitekey[:24]}… url={page_url} proxy={proxy_display}"
+    )
+
+    start = time.monotonic()
+
     async def _solve() -> str:
         # Safari iOS profile passes more Turnstile checks than Chrome on most DDL sites
+        LOGGER.debug(f"{_TAG} using Browser profile=safari-26-ios")
         browser = Browser.impersonate("safari-26-ios")
-
         opts = Options(proxy=proxy) if proxy else Options()
 
         # Blank-page mode: inject widget with known sitekey — fastest and most reliable
         widget = Widget(sitekey=sitekey)
+        LOGGER.debug(f"{_TAG} calling solve_turnstile (blank-page mode, sitekey={sitekey[:24]}…)")
         result = await browser.solve_turnstile(page_url, widget=widget, options=opts)
 
         # result is either a str token directly or an Outcome object
@@ -93,12 +111,31 @@ async def solve_turnstile_local(
         return token
 
     try:
-        return await asyncio.wait_for(_solve(), timeout=timeout)
+        token = await asyncio.wait_for(_solve(), timeout=timeout)
+        elapsed = time.monotonic() - start
+        LOGGER.info(
+            f"{_TAG} solved in {elapsed:.1f}s — "
+            f"token={token[:20]}… ({len(token)} chars)"
+        )
+        return token
+
     except asyncio.TimeoutError as e:
+        elapsed = time.monotonic() - start
+        LOGGER.warning(
+            f"{_TAG} timed out after {elapsed:.1f}s "
+            f"(limit {timeout}s) for {page_url}"
+        )
         raise DDLException(
             f"cfsolve-python: timed out after {timeout}s solving {page_url}"
         ) from e
+
     except DDLException:
         raise
+
     except Exception as e:
+        elapsed = time.monotonic() - start
+        LOGGER.warning(
+            f"{_TAG} failed after {elapsed:.1f}s — "
+            f"{type(e).__name__}: {e}"
+        )
         raise DDLException(f"cfsolve-python: {type(e).__name__} — {e}") from e
