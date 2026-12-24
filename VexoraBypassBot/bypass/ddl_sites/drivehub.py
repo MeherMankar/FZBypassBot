@@ -32,16 +32,16 @@ async def drivehub(url: str) -> str:
     proxy = Config.next_proxy()
 
     # ── Step 1: fetch the page via curl_cffi (bypasses CF bot-check) ─────────
-    def _fetch_page() -> tuple[str, str]:
-        """Returns (html, final_url). Uses Chrome136 TLS fingerprint."""
+    def _fetch_page() -> tuple[str, str, dict]:
+        """Returns (html, final_url, cookies). Uses Chrome136 TLS fingerprint."""
         c = cSession()
         r = c.get(url, impersonate="chrome136", timeout=30, allow_redirects=True)
         if r.status_code != 200:
             raise DDLException(f"DriveHub: page fetch returned HTTP {r.status_code}")
-        return r.text, str(r.url)
+        return r.text, str(r.url), dict(r.cookies)
 
     try:
-        html, final_url = await asyncio.to_thread(_fetch_page)
+        html, final_url, page_cookies = await asyncio.to_thread(_fetch_page)
     except DDLException:
         raise
     except Exception as e:
@@ -157,6 +157,9 @@ async def drivehub(url: str) -> str:
         if proxy:
             session.proxies.update({"http": proxy, "https": proxy})
         session.headers.update({"User-Agent": _MOBILE_UA})
+        # Carry the PHPSESSID cookie from the page fetch — required for verify-captcha
+        if page_cookies:
+            session.cookies.update(page_cookies)
         try:
             parsed = urlparse(final_url)
             base = f"{parsed.scheme}://{parsed.netloc}"
