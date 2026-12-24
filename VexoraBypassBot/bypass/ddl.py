@@ -56,4 +56,9 @@ from .scrapers.eonmovies import eonmovies
 from .ddl_sites.toxcloud import toxcloud
 from .ddl_sites.filesdl import filesdl
 from .shorteners.tinyurl import tinyurl
+from .shorteners.adfly import adfly
+from .shorteners.adfocus import adfocus
+from .shorteners.rekonise import rekonise
+from .shorteners.social_unlock import social_unlock
+from .shorteners.lootlink import lootlink
 gdshare = gcloud

@@ -323,6 +323,21 @@ async def direct_link_checker(link, onlylink=False):
         blink = await vcloud(link)
     elif _is_provider_url(link, "tinyurl"):
         return await tinyurl(link)
+    elif _is_provider_url(link, "adfocus", "adfoc"):
+        return await adfocus(link)
+    elif _is_provider_url(link, "rekonise", "rkns"):
+        return await rekonise(link)
+    elif _is_provider_url(link, "sub2unlock", "sub2get", "subtolink", "subfinal", "mboost", "sub1s"):
+        blink = await social_unlock(link)
+    elif _is_provider_url(link, "loot-link", "lootlinks", "lootlink", "lootdest", "linksloot"):
+        blink = await lootlink(link)
+    elif _is_provider_url(link, "adf", "j", "zo") and (
+        _has_host_label(domain, "adf") and domain and domain.endswith(".ly")
+        or _has_host_label(domain, "j") and domain and domain.endswith(".gs")
+        or _has_host_label(domain, "zo") and domain and domain.endswith(".ee")
+        or _has_host_label(domain, "ay") and domain and domain.endswith(".gy")
+    ):
+        blink = await adfly(link)
     elif _is_provider_url(link, "bit", "shorturl", "t") or (
         domain and ".short." in domain
     ):
