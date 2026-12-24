@@ -1,5 +1,18 @@
-"""Provider resolver extracted from the legacy module."""
+"""
+DriveHub resolver — handles drivehub.dad, drivehub.ws and all subdomain variants.
+
+Flow (confirmed Dec 2026)
+--------------------------
+1. Fetch the file page using curl_cffi Chrome136 impersonation to bypass CF.
+2. Extract Turnstile sitekey and pageToken from the real page HTML.
+3. Submit both to Peak.fo Turnstile solver (with proxy).
+4. POST the solved token to /ajax.php?ajax=verify-captcha to get secure_token.
+5. POST resolve_mirror with each target (instant → r2 → gdrive → hubcloud …)
+   until a URL is returned.
+"""
 from __future__ import annotations
+
+import asyncio
 
 from .._ddl_runtime import (
     Config,
@@ -8,8 +21,10 @@ from .._ddl_runtime import (
     _MOBILE_UA,
     _re,
     _to_thread,
+    cSession,
     urlparse,
 )
+
 
 async def drivehub(url: str) -> str:
     """Solve DriveHub's Turnstile gate and resolve its secure mirror link."""
@@ -19,60 +34,82 @@ async def drivehub(url: str) -> str:
     if not proxy:
         raise DDLException("DriveHub: a configured proxy is required")
 
+    # ── Step 1: fetch the page via curl_cffi (bypasses CF bot-check) ─────────
+    def _fetch_page() -> tuple[str, str]:
+        """Returns (html, final_url). Uses Chrome136 TLS fingerprint."""
+        c = cSession()
+        r = c.get(url, impersonate="chrome136", timeout=30, allow_redirects=True)
+        if r.status_code != 200:
+            raise DDLException(f"DriveHub: page fetch returned HTTP {r.status_code}")
+        return r.text, str(r.url)
+
+    try:
+        html, final_url = await asyncio.to_thread(_fetch_page)
+    except DDLException:
+        raise
+    except Exception as e:
+        raise DDLException(f"DriveHub: page fetch failed — {type(e).__name__}") from e
+
+    if "just a moment" in html.lower() and len(html) < 20_000:
+        raise DDLException("DriveHub: Cloudflare challenge not bypassed by curl_cffi")
+
+    # ── Step 2: extract Turnstile parameters ──────────────────────────────────
+    sitekey: str | None = None
+    for pattern in (
+        r'data-sitekey=["\']([^"\']+)["\']',
+        r'sitekey["\']?\s*[:=]\s*["\']([^"\']{20,})["\']',
+        r'"siteKey"\s*:\s*"([^"]+)"',
+        r'turnstile\.render\s*\([^,]*,\s*\{[^}]*["\']?sitekey["\']?\s*:\s*["\']([^"\']+)["\']',
+    ):
+        m = _re.search(pattern, html, _re.IGNORECASE)
+        if m:
+            sitekey = m.group(1)
+            break
+
+    page_token: str | None = None
+    for pattern in (
+        r"(?:const|var|let)\s+pageToken\s*=\s*['\"]([^'\"]{6,})['\"]",
+        r"(?:const|var|let)\s+pt\s*=\s*['\"]([^'\"]{6,})['\"]",
+        r'"pageToken"\s*:\s*"([^"]+)"',
+        r"pageToken\s*[:=]\s*['\"]([^'\"]{6,})['\"]",
+        r'data-page-token=["\']([^"\']+)["\']',
+        r'data-pt=["\']([^"\']+)["\']',
+        r"'pt'\s*:\s*'([^']{6,})'",
+        r'name=["\']pt["\'][^>]*value=["\']([^"\']+)["\']',
+        r'value=["\']([^"\']{6,})["\'][^>]*name=["\']pt["\']',
+    ):
+        m = _re.search(pattern, html, _re.IGNORECASE)
+        if m:
+            page_token = m.group(1)
+            break
+
+    if not sitekey:
+        snippet = html[:600].replace("\n", " ")
+        raise DDLException(
+            f"DriveHub: Turnstile parameters not found "
+            f"(sitekey=✗, pageToken={'✓' if page_token else '✗'}) — "
+            f"page snippet: {snippet[:200]}"
+        )
+    if not page_token:
+        snippet = html[:600].replace("\n", " ")
+        raise DDLException(
+            f"DriveHub: pageToken not found (sitekey=✓) — "
+            f"page snippet: {snippet[:200]}"
+        )
+
+    # ── Steps 3–5: solve Turnstile + verify + resolve mirror ─────────────────
     def _run_sync() -> str:
         session = Session()
         session.proxies.update({"http": proxy, "https": proxy})
         session.headers.update({"User-Agent": _MOBILE_UA})
         try:
-            page = session.get(url, timeout=30)
-            page.raise_for_status()
-
-            # ── Extract Turnstile sitekey ────────────────────────────────────
-            # Try multiple patterns — the site rotates attribute names
-            sitekey: str | None = None
-            for pattern in (
-                r'data-sitekey=["\']([^"\']+)["\']',
-                r'sitekey["\']?\s*[:=]\s*["\']([^"\']+)["\']',
-                r'"siteKey"\s*:\s*"([^"]+)"',
-                r'turnstile\.render\([^,]*,\s*\{[^}]*key\s*:\s*["\']([^"\']+)["\']',
-            ):
-                m = _re.search(pattern, page.text)
-                if m:
-                    sitekey = m.group(1)
-                    break
-
-            # ── Extract page token ───────────────────────────────────────────
-            # Multiple naming conventions observed across drivehub deployments
-            page_token: str | None = None
-            for pattern in (
-                r"(?:const|var|let)\s+pageToken\s*=\s*['\"]([^'\"]+)['\"]",
-                r"(?:const|var|let)\s+pt\s*=\s*['\"]([^'\"]+)['\"]",
-                r'"pageToken"\s*:\s*"([^"]+)"',
-                r"pageToken\s*[:=]\s*['\"]([^'\"]+)['\"]",
-                r'data-page-token=["\']([^"\']+)["\']',
-                r'data-pt=["\']([^"\']+)["\']',
-            ):
-                m = _re.search(pattern, page.text)
-                if m:
-                    page_token = m.group(1)
-                    break
-
-            if not sitekey or not page_token:
-                # Dump a short snippet for diagnostics
-                snippet = page.text[:500].replace("\n", " ")
-                raise DDLException(
-                    f"DriveHub: Turnstile parameters not found "
-                    f"(sitekey={'✓' if sitekey else '✗'}, "
-                    f"pageToken={'✓' if page_token else '✗'}) — "
-                    f"page snippet: {snippet[:120]}"
-                )
-
+            # Solve Turnstile via Peak.fo
             peak = session.post(
                 "https://api.peak.fo/solve",
                 headers={"X-API-Key": Config.PEAK_API_KEY},
                 json={
                     "task_type": "turnstiletask",
-                    "url": page.url,
+                    "url": final_url,
                     "sitekey": sitekey,
                     "proxy": proxy,
                 },
@@ -82,23 +119,20 @@ async def drivehub(url: str) -> str:
             peak_data = peak.json()
             token = (peak_data.get("data") or {}).get("token")
             if not peak_data.get("success") or not token:
-                # If the proxy IP was flagged by Turnstile, evict it so the
-                # next request gets a different proxy from the pool.
                 if peak_data.get("error_code") == "challenge_flagged":
-                    from VexoraBypassBot import Config as _Cfg
-                    _Cfg.ban_proxy(proxy)
+                    Config.ban_proxy(proxy)
                 raise DDLException(
-                    f"DriveHub: Peak solve failed — "
-                    f"{peak_data.get('error', peak_data)}"
+                    f"DriveHub: Peak solve failed — {peak_data.get('error', peak_data)}"
                 )
 
+            parsed = urlparse(final_url)
+            base = f"{parsed.scheme}://{parsed.netloc}"
+            file_id = parsed.path.rstrip("/").split("/")[-1]
+
+            # Verify captcha token
             verify = session.post(
-                f"{urlparse(page.url).scheme}://{urlparse(page.url).netloc}/ajax.php?ajax=verify-captcha",
-                json={
-                    "token": token,
-                    "id": urlparse(page.url).path.rstrip("/").split("/")[-1],
-                    "pt": page_token,
-                },
+                f"{base}/ajax.php?ajax=verify-captcha",
+                json={"token": token, "id": file_id, "pt": page_token},
                 headers={"Content-Type": "application/json"},
                 timeout=30,
             )
@@ -112,9 +146,11 @@ async def drivehub(url: str) -> str:
 
             secure_token = verified["secure_token"]
             targets = _re.findall(r'data-target="([^"]+)"', verified.get("html", ""))
+
+            # Resolve mirror — try targets in priority order
             for target in ["instant", "r2", "gdrive", "hubcloud", *targets]:
                 response = session.post(
-                    page.url,
+                    final_url,
                     data={
                         "ajax_secure_action": "resolve_mirror",
                         "secure_token": secure_token,
@@ -124,7 +160,10 @@ async def drivehub(url: str) -> str:
                     timeout=30,
                 )
                 if response.ok:
-                    resolved = response.json()
+                    try:
+                        resolved = response.json()
+                    except Exception:
+                        continue
                     if resolved.get("url"):
                         return resolved["url"]
 

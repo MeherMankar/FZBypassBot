@@ -4,29 +4,31 @@ FilesDL resolver — handles filesdl.in, filesdl.top and all rotating subdomains
 URL pattern:  https://new1.filesdl.in/drive/<id>
               https://new3.filesdl.top/drive/<id>
 
+The site is behind Cloudflare and returns 403 to plain HTTP clients.
+Uses curl_cffi Chrome136 impersonation to bypass CF, then follows the
+redirect chain (filesdl rotates numbered subdomains and TLDs).
+
 Flow (confirmed Dec 2026)
 --------------------------
-1. GET filesdl.*/<id> (follow redirects across filesdl.* subdomains/TLDs)
-2. The landing page contains either:
-   a) A direct Google CDN / GoogleAPIs URL in a <meta> refresh or JS redirect
-   b) An iframe/embed linking to a fastdl.* or nexdrive.* page
-   c) A button linking to a gcloud / hubcloud / gdflix intermediate
-   d) A direct <a href="...download..."> link to a CDN
-
-The resolver tries each extraction strategy in order and returns the first
-successful direct-download URL.
-
-If no direct URL is found, the page URL itself is returned as an intermediate
-so the caller can try a secondary bypass (betafiles / VexoraBypassBot /bypass).
+1. GET filesdl.*/<path> via curl_cffi (follows redirects across TLDs/subdomains)
+2. Extract the best link from the landing page:
+   a) <meta http-equiv="refresh"> redirect to a CDN or intermediate hub
+   b) JS window.location / location.href redirect
+   c) JS var url = "..." / var link = "..."
+   d) <a href="..."> CDN or intermediate hub links
+   e) <iframe src="..."> or fastdl embed links
+3. If the extracted link is a final CDN URL — return it directly.
+4. If it's an intermediate hub (nexdrive, drivehub, hubcloud…) — return it
+   so checker.py resolves it in the next bypass step.
 """
 from __future__ import annotations
 
+import asyncio
+
 from .._ddl_runtime import (
     DDLException,
-    NetworkError,
-    _SHORT_TIMEOUT,
     _re,
-    http,
+    cSession,
     urlparse,
     urljoin,
 )
@@ -36,13 +38,7 @@ _UA = (
     "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
 )
 
-_HEADERS = {
-    "User-Agent": _UA,
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9",
-}
-
-# Domains that are already final CDN links — return them directly
+# Final CDN / direct-download hosts — return immediately
 _CDN_HOSTS = (
     "googleusercontent.com",
     "googlevideo.com",
@@ -55,17 +51,18 @@ _CDN_HOSTS = (
     "mediafire.com",
 )
 
-# Intermediate DDL hubs — pass back for further resolution
+# Intermediate DDL hubs — return for further resolution via checker.py
 _INTERMEDIATE_LABELS = (
     "nexdrive", "drivehub", "hubcloud", "gdflix",
     "gcloud", "gdshare", "filebee", "filepress",
     "hubdrive", "katdrive", "drivefire", "appdrive",
+    "fastdl",
 )
 
 
 def _is_cdn(url: str) -> bool:
     try:
-        h = urlparse(url).hostname or ""
+        h = (urlparse(url).hostname or "").lower()
         return any(cdn in h for cdn in _CDN_HOSTS)
     except Exception:
         return False
@@ -73,7 +70,7 @@ def _is_cdn(url: str) -> bool:
 
 def _is_intermediate(url: str) -> bool:
     try:
-        h = urlparse(url).hostname or ""
+        h = (urlparse(url).hostname or "").lower()
         labels = h.split(".")
         return any(label in labels for label in _INTERMEDIATE_LABELS)
     except Exception:
@@ -88,55 +85,82 @@ def _extract_best_link(html: str, base_url: str) -> str | None:
     from bs4 import BeautifulSoup
 
     # Strategy 1: <meta http-equiv="refresh" content="0; url=...">
-    m = _re.search(r'<meta[^>]+http-equiv=["\']refresh["\'][^>]+content=["\'][^"\']*url=([^"\'>\s]+)', html, _re.IGNORECASE)
+    m = _re.search(
+        r'<meta[^>]+http-equiv=["\']refresh["\'][^>]+content=["\'][^"\']*url=([^"\'>\s]+)',
+        html, _re.IGNORECASE,
+    )
     if m:
-        url = urljoin(base_url, m.group(1).strip())
-        if _is_cdn(url) or _is_intermediate(url):
-            return url
+        u = urljoin(base_url, m.group(1).strip())
+        if _is_cdn(u) or _is_intermediate(u):
+            return u
 
-    # Strategy 2: JS window.location = "..." or location.href = "..."
-    for m in _re.finditer(r"""(?:window\.location(?:\.href)?\s*=|location\.replace\s*\()\s*["']([^"']+)["']""", html):
-        url = urljoin(base_url, m.group(1).strip())
-        if _is_cdn(url) or _is_intermediate(url):
-            return url
+    # Strategy 2: JS redirect — window.location, location.href, location.replace
+    for m in _re.finditer(
+        r"""(?:window\.location(?:\.href)?\s*=|location\.replace\s*\()\s*["']([^"']+)["']""",
+        html,
+    ):
+        u = urljoin(base_url, m.group(1).strip())
+        if _is_cdn(u) or _is_intermediate(u):
+            return u
 
-    # Strategy 3: var url = "..." or var link = "..."
-    for m in _re.finditer(r"""var\s+(?:url|link|downloadUrl|fileUrl)\s*=\s*["']([^"']+)["']""", html, _re.IGNORECASE):
-        url = urljoin(base_url, m.group(1).strip())
-        if _is_cdn(url):
-            return url
+    # Strategy 3: JS variable — var url / link / downloadUrl / fileUrl
+    for m in _re.finditer(
+        r"""(?:const|var|let)\s+(?:url|link|downloadUrl|fileUrl|src)\s*=\s*["']([^"']{10,})["']""",
+        html, _re.IGNORECASE,
+    ):
+        u = urljoin(base_url, m.group(1).strip())
+        if _is_cdn(u):
+            return u
 
-    # Strategy 4: <a href="..."> download buttons / CDN links
     soup = BeautifulSoup(html, "html.parser")
     candidates: list[str] = []
+
+    # Strategy 4: <a href> download links
     for a in soup.find_all("a", href=True):
         href = str(a.get("href", "")).strip()
+        if not href or href.startswith("#") or href.startswith("javascript"):
+            continue
         if not href.startswith("http"):
             href = urljoin(base_url, href)
         if _is_cdn(href):
-            return href  # CDN wins immediately
+            return href
         if _is_intermediate(href):
             candidates.append(href)
 
-    # Strategy 5: iframe / embed src pointing to nexdrive / fastdl
-    for tag in soup.find_all(["iframe", "embed"], src=True):
+    # Strategy 5: <iframe> / <embed> src
+    for tag in soup.find_all(["iframe", "embed", "frame"], src=True):
         src = str(tag.get("src", "")).strip()
         if not src.startswith("http"):
             src = urljoin(base_url, src)
         if _is_cdn(src):
             return src
-        if _is_intermediate(src) or "fastdl" in src:
+        if _is_intermediate(src):
             candidates.append(src)
 
-    # Strategy 6: href attributes in scripts — raw URL patterns
-    for m in _re.finditer(r'href=\\"(https?://[^\\"]+)\\"', html):
-        url = m.group(1)
-        if _is_cdn(url):
-            return url
-        if _is_intermediate(url):
-            candidates.append(url)
+    # Strategy 6: href= in script content (escaped)
+    for m in _re.finditer(r'href=\\?"(https?://[^\\"]+)\\?"', html):
+        u = m.group(1)
+        if _is_cdn(u):
+            return u
+        if _is_intermediate(u):
+            candidates.append(u)
 
     return candidates[0] if candidates else None
+
+
+def _fetch_via_cffi(url: str) -> tuple[str, str]:
+    """
+    Fetch the page using curl_cffi Chrome136 (bypasses Cloudflare).
+    Returns (html, final_url) after following redirects.
+    Raises DDLException on non-200 status.
+    """
+    c = cSession()
+    r = c.get(url, impersonate="chrome136", timeout=30, allow_redirects=True)
+    if r.status_code == 403:
+        raise DDLException("filesdl: HTTP 403 — Cloudflare blocked even with Chrome impersonation")
+    if r.status_code != 200:
+        raise DDLException(f"filesdl: HTTP {r.status_code}")
+    return r.text, str(r.url)
 
 
 async def filesdl(url: str) -> str:
@@ -144,42 +168,24 @@ async def filesdl(url: str) -> str:
     Resolve a FilesDL drive page to a direct CDN download URL or the
     next intermediate hub link in the chain.
     """
-    # Follow redirects manually — filesdl rotates across TLDs/subdomains
-    current_url = url
-    for _ in range(5):
-        try:
-            resp = await http.get(
-                current_url,
-                headers=_HEADERS,
-                timeout=_SHORT_TIMEOUT,
-                follow_redirects=False,
-            )
-        except NetworkError as e:
-            raise DDLException(f"filesdl: request failed — {type(e).__name__}") from e
+    try:
+        html, final_url = await asyncio.to_thread(_fetch_via_cffi, url)
+    except DDLException:
+        raise
+    except Exception as e:
+        raise DDLException(f"filesdl: fetch failed — {type(e).__name__}") from e
 
-        if resp.status_code in (301, 302, 303, 307, 308):
-            location = resp.headers.get("location", "")
-            if not location:
-                break
-            current_url = urljoin(current_url, location)
-            continue
+    if "just a moment" in html.lower() and len(html) < 20_000:
+        raise DDLException("filesdl: Cloudflare challenge not bypassed")
 
-        if resp.status_code != 200:
-            raise DDLException(f"filesdl: HTTP {resp.status_code}")
+    # Is the final URL itself already a CDN link?
+    if _is_cdn(final_url):
+        return final_url
 
-        html = resp.text or ""
+    link = _extract_best_link(html, final_url)
+    if link:
+        return link
 
-        # Quick check: is the final URL itself a CDN link?
-        if _is_cdn(current_url):
-            return current_url
-
-        link = _extract_best_link(html, current_url)
-        if link:
-            return link
-
-        # If no link found in page, raise so caller can try betafiles
-        raise DDLException(
-            f"filesdl: no downloadable link found on page — {current_url}"
-        )
-
-    raise DDLException(f"filesdl: too many redirects from {url}")
+    raise DDLException(
+        f"filesdl: no downloadable link found on page — {final_url}"
+    )
