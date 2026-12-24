@@ -48,6 +48,9 @@ async def drivehub(url: str) -> str:
     except DDLException:
         raise
     except Exception as e:
+        err_msg = str(e)
+        if "ConnectionReset" in err_msg or "ECONNRESET" in err_msg or "10054" in err_msg:
+            raise DDLException("DriveHub: link appears to be expired or the server is down") from e
         raise DDLException(f"DriveHub: page fetch failed — {type(e).__name__}") from e
 
     if "just a moment" in html.lower() and len(html) < 20_000:
