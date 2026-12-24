@@ -199,34 +199,51 @@ async def drivehub(url: str) -> str:
                 )
 
             secure_token = verified["secure_token"]
-            targets = _re.findall(r'data-target="([^"]+)"', verified.get("html", ""))
+            # Use only the targets the server actually provided — in order
+            page_targets = _re.findall(r'data-target=["\']([^"\']+)["\']', verified.get("html", ""))
+            # Also try "r2" first even if not in the list (sometimes omitted)
+            all_targets = list(dict.fromkeys(["r2"] + page_targets))
 
-            # Resolve mirror — try targets in priority order
-            for target in ["instant", "r2", "gdrive", "hubcloud", *targets]:
-                mirror_resp = await sess.post(
-                    final_url,
-                    data={
-                        "ajax_secure_action": "resolve_mirror",
-                        "secure_token": secure_token,
-                        "target": target,
-                    },
-                    impersonate="chrome136",
-                    headers={
-                        "X-Requested-With": "XMLHttpRequest",
-                        "Referer": final_url,
-                    },
-                    timeout=30,
-                    verify=False,
-                    **proxy_kwargs,
-                )
-                if mirror_resp.status_code == 200:
-                    try:
+            # Collect ALL available mirror links — don't stop at the first one
+            collected_links: list[str] = []
+            for target in all_targets:
+                try:
+                    mirror_resp = await sess.post(
+                        final_url,
+                        data={
+                            "ajax_secure_action": "resolve_mirror",
+                            "secure_token": secure_token,
+                            "target": target,
+                        },
+                        impersonate="chrome136",
+                        headers={
+                            "X-Requested-With": "XMLHttpRequest",
+                            "Referer": final_url,
+                        },
+                        timeout=20,
+                        verify=False,
+                        **proxy_kwargs,
+                    )
+                    if mirror_resp.status_code == 200:
                         resolved = mirror_resp.json()
-                    except Exception:
-                        continue
-                    if resolved.get("url"):
-                        return resolved["url"]
+                        link = resolved.get("url") or resolved.get("link")
+                        if link:
+                            collected_links.append(link)
+                except Exception:
+                    continue
 
-        raise DDLException("DriveHub: no secure mirror URL returned")
+            if not collected_links:
+                raise DDLException("DriveHub: no secure mirror URL returned")
+
+            # Format all links as a Telegram HTML message (same style as other scrapers)
+            file_name_m = _re.search(
+                r'<title[^>]*>[^|]*\|\s*([^<]+)</title>', html, _re.IGNORECASE
+            )
+            file_name = file_name_m.group(1).strip() if file_name_m else "DriveHub File"
+
+            lines = [f"<b>🎬 {file_name}</b>", "", "<b>Download Links</b>"]
+            for link in collected_links:
+                lines.append(f'\n<a href="{link}">Download</a>')
+            return "\n".join(lines)
 
     return await _verify_and_resolve(token_to_use)
