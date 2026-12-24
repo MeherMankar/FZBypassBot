@@ -50,10 +50,12 @@ async def srnky(url: str) -> str:
     )
     _SITEKEY_FALLBACK = "0x4AAAAAABpMIvjgfpDTfgEj"
 
-    if not Config.PEAK_API_KEY:
+    if not Config.PEAK_API_KEY and not (
+        getattr(Config, "CFSOLVE_BIN", None) or __import__("os").environ.get("CFSOLVE_BIN")
+    ):
         raise DDLException(
-            "srnky/clksz/oii.la: PEAK_API_KEY is required (Peak.fo Turnstile solver). "
-            "Set it in config.env."
+            "srnky/clksz/oii.la: no Turnstile solver configured. "
+            "Set CFSOLVE_BIN/CFSOLVE_PROFILE (local) or PEAK_API_KEY (Peak.fo) in config.env."
         )
 
     def _find_input(html: str, name: str) -> str | None:
@@ -95,59 +97,74 @@ async def srnky(url: str) -> str:
         if not token:
             raise DDLException(f"srnky: could not extract token from {url}")
 
-        # ── Step 2: Solve Turnstile via Peak API ──────────────────────────────
-        # Extract sitekey dynamically — each domain uses a different key
+        # ── Step 2: Solve Turnstile (local cfsolve → Peak.fo fallback) ──────────
         sitekey_m = _re2.search(r'(0x4[A-Za-z0-9]{20,})', html)
         sitekey = sitekey_m.group(1) if sitekey_m else _SITEKEY_FALLBACK
 
         proxy = Config.next_proxy()
+        _solve_url = url if url.endswith("/") else url + "/"
 
-        def _peak_solve(use_proxy: bool) -> dict:
-            # Peak requires URL to end with a trailing slash
-            _solve_url = url if url.endswith("/") else url + "/"
-            if use_proxy:
-                payload: dict = {
-                    "task_type": "turnstiletask",
-                    "url": _solve_url,
-                    "sitekey": sitekey,
-                    "proxy": proxy,
-                }
-            else:
-                payload = {
-                    "task_type": "TurnstileTaskProxyLess",
-                    "url": _solve_url,
-                    "sitekey": sitekey,
-                }
-            r = _requests.post(
-                "https://api.peak.fo/solve",
-                headers={"X-API-Key": Config.PEAK_API_KEY},
-                json=payload,
-                timeout=60,
+        # Try cfsolve first (local, no paid API)
+        ts_token: str | None = None
+        proxy_used: str | None = None
+        try:
+            import asyncio as _asyncio
+            from VexoraBypassBot.core.networking.turnstile_solver import solve_turnstile_local as _slt
+            ts_token = _asyncio.get_event_loop().run_until_complete(
+                _slt(sitekey=sitekey, page_url=_solve_url, proxy=proxy)
             )
-            return r.json()
+            proxy_used = proxy
+        except Exception:
+            pass  # fall through to Peak.fo
 
-        # Try proxyless first (Peak's own IPs are cleaner than shared datacenter IPs).
-        # Note: proxyless tokens are accepted from any IP, so no session binding needed.
-        # If that fails, retry with a Webshare proxy.
-        peak_resp = _peak_solve(use_proxy=False)
-        if not peak_resp.get("success"):
-            _err1 = peak_resp.get("error", "")
-            if proxy:
-                peak_resp = _peak_solve(use_proxy=True)
-                if not peak_resp.get("success"):
-                    raise DDLException(
-                        f"srnky: Turnstile solve failed — {peak_resp.get('error', peak_resp)} "
-                        f"(proxyless error: {_err1})"
-                    )
-                proxy_used = proxy
-            else:
+        if not ts_token:
+            if not Config.PEAK_API_KEY:
                 raise DDLException(
-                    f"srnky: Turnstile solve failed (proxyless) — {_err1}"
+                    "srnky: local Turnstile solver failed and PEAK_API_KEY is not configured. "
+                    "Set CFSOLVE_BIN/CFSOLVE_PROFILE or PEAK_API_KEY in config.env."
                 )
-        else:
-            proxy_used = None  # Proxyless solve; no IP binding required
 
-        ts_token = peak_resp["data"]["token"]
+            def _peak_solve(use_proxy: bool) -> dict:
+                if use_proxy and proxy:
+                    payload: dict = {
+                        "task_type": "turnstiletask",
+                        "url": _solve_url,
+                        "sitekey": sitekey,
+                        "proxy": proxy,
+                    }
+                else:
+                    payload = {
+                        "task_type": "TurnstileTaskProxyLess",
+                        "url": _solve_url,
+                        "sitekey": sitekey,
+                    }
+                r = _requests.post(
+                    "https://api.peak.fo/solve",
+                    headers={"X-API-Key": Config.PEAK_API_KEY},
+                    json=payload,
+                    timeout=60,
+                )
+                return r.json()
+
+            peak_resp = _peak_solve(use_proxy=False)
+            if not peak_resp.get("success"):
+                _err1 = peak_resp.get("error", "")
+                if proxy:
+                    peak_resp = _peak_solve(use_proxy=True)
+                    if not peak_resp.get("success"):
+                        raise DDLException(
+                            f"srnky: Turnstile solve failed — {peak_resp.get('error', peak_resp)} "
+                            f"(proxyless error: {_err1})"
+                        )
+                    proxy_used = proxy
+                else:
+                    raise DDLException(
+                        f"srnky: Turnstile solve failed (proxyless) — {_err1}"
+                    )
+            else:
+                proxy_used = None
+
+            ts_token = peak_resp["data"]["token"]
 
         # Bind subsequent requests to the same proxy IP that was used for Turnstile
         # so the solved token is valid for the downstream requests.

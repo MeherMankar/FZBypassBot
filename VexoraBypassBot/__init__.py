@@ -57,7 +57,9 @@ class Config:
     GRABX_API_URL = conf("GRABX_API_URL").rstrip("/")
     GRABX_API_KEY = conf("GRABX_API_KEY")
     BYPASS_API_URL = conf("BYPASS_API_URL").rstrip("/")
-    PEAK_API_KEY = conf("PEAK_API_KEY")  # Peak.fo API key for Turnstile solving
+    PEAK_API_KEY = conf("PEAK_API_KEY")  # Peak.fo API key for Turnstile solving (fallback)
+    CFSOLVE_BIN = conf("CFSOLVE_BIN")       # Path to cfsolve binary (local Turnstile solver)
+    CFSOLVE_PROFILE = conf("CFSOLVE_PROFILE")  # Path to cfsolve browser profile JSON
     # Webshare proxy API manager
     WEBSHARE_MANAGER = webshare
 

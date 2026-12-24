@@ -1,19 +1,18 @@
 """
-Async adapter for cloudscraper-turnstile (Peak.fo backend).
+Async Turnstile client — local cfsolve solver with Peak.fo fallback.
 
-Used exclusively for Cloudflare Turnstile-protected shorteners such as
+Used for Cloudflare Turnstile-protected shorteners such as
 srnky.com, clksz.com, oii.la (shrinkearn.com / clk.sh ecosystem).
 
 Architecture
 ------------
-  cloudscraper-turnstile is a drop-in replacement for cloudscraper that
-  intercepts Turnstile / 5-second "Just a moment" challenges and solves
-  them via the Peak.fo API (https://peak.fo).  It is synchronous (like
-  cloudscraper), so every call is wrapped in asyncio.to_thread().
+  Primary:  local cfsolve (Rust binary) — no paid API, no browser.
+            Requires CFSOLVE_BIN + CFSOLVE_PROFILE in config.env.
 
-  A separate semaphore (_TS_SEMAPHORE, default 3) caps concurrent solves
-  because each solve is a paid API call and is slower (~1s) than a normal
-  request.
+  Fallback: cloudscraper-turnstile (Peak.fo) — used when cfsolve is not
+            configured or fails. Requires PEAK_API_KEY.
+
+  A separate semaphore (_TS_SEMAPHORE, default 3) caps concurrent solves.
 
 Usage
 -----
@@ -24,9 +23,14 @@ Usage
 
 Configuration
 -------------
-  PEAK_API_KEY env var (or config.py key) — required.
-  If unset, ts.get() / ts.post() raise NetworkConnectionError immediately
-  with a clear message rather than crashing at import time.
+  Primary (local):
+    CFSOLVE_BIN     = /path/to/cfsolve/target/release/challenge
+    CFSOLVE_PROFILE = /path/to/cfsolve/profiles/safari-26-ios.json
+
+  Fallback (paid API):
+    PEAK_API_KEY = pk_...
+
+  If neither is configured, ts.get() / ts.post() raise NetworkConnectionError.
 """
 from __future__ import annotations
 
@@ -35,7 +39,6 @@ import logging
 from typing import Any, Mapping
 
 from VexoraBypassBot.core.networking.exceptions import (
-    NetworkCloudflareBlock,
     NetworkConnectionError,
     NetworkHTTPError,
     NetworkRateLimited,
@@ -45,10 +48,7 @@ from VexoraBypassBot.core.networking.models import HTTPResponse
 
 LOGGER = logging.getLogger(__name__)
 
-# Turnstile solving is slower (~1s) and is a paid call — cap concurrency.
 _TS_SEMAPHORE = asyncio.Semaphore(3)
-
-# Generous timeout: Peak needs time to spin up a browser and solve.
 TS_TIMEOUT = 60
 
 
@@ -60,25 +60,6 @@ def _to_response(r: Any) -> HTTPResponse:
         content=r.content,
         _text=r.text,
     )
-
-
-def _make_ts_scraper(api_key: str, proxy: str | None = None) -> Any:
-    """
-    Build a cloudscraper-turnstile session with the Peak API key.
-
-    cloudscraper-turnstile reads the key from:
-      1. create_scraper(api_key="pk_...") — explicit kwarg
-      2. create_scraper(captcha={"provider":"peak","api_key":"pk_..."})
-      3. PEAK_API_KEY environment variable
-
-    We pass it explicitly so the bot's PEAK_API_KEY config is always used
-    regardless of whether the env var is set on the host.
-    """
-    import cloudscraper_turnstile as _cts  # type: ignore[import]
-    kwargs: dict[str, Any] = {"api_key": api_key}
-    if proxy:
-        kwargs["proxy"] = proxy
-    return _cts.create_scraper(**kwargs)
 
 
 def _raise_from_requests_exc(exc: Exception, url: str) -> None:
@@ -96,37 +77,151 @@ def _raise_from_requests_exc(exc: Exception, url: str) -> None:
     raise NetworkConnectionError(f"{name}: {exc}") from exc
 
 
+def _get_sitekey_from_page(html: str, url: str) -> str:
+    """Extract the Turnstile sitekey from a page's HTML."""
+    import re
+    for pattern in (
+        r'data-sitekey=["\']([^"\']{20,})["\']',
+        r'sitekey["\']?\s*[:=]\s*["\']([^"\']{20,})["\']',
+        r'"siteKey"\s*:\s*"([^"]{20,})"',
+    ):
+        m = re.search(pattern, html, re.IGNORECASE)
+        if m:
+            return m.group(1)
+    raise NetworkConnectionError(
+        f"TurnstileClient: no Turnstile sitekey found on {url}"
+    )
+
+
+async def _solve_turnstile(sitekey: str, page_url: str, proxy: str | None) -> str:
+    """
+    Solve a Turnstile challenge: local cfsolve first, Peak.fo as fallback.
+    Returns the token string.
+    """
+    from VexoraBypassBot.core.exceptions import DDLException
+    from VexoraBypassBot.core.networking.turnstile_solver import solve_turnstile_local
+
+    # 1. Try local cfsolve
+    try:
+        return await solve_turnstile_local(sitekey=sitekey, page_url=page_url, proxy=proxy)
+    except DDLException as local_err:
+        LOGGER.debug("cfsolve failed (%s), trying Peak.fo fallback", local_err)
+
+    # 2. Peak.fo fallback
+    from VexoraBypassBot import Config
+    if not Config.PEAK_API_KEY:
+        raise NetworkConnectionError(
+            "TurnstileClient: local solver failed and PEAK_API_KEY is not configured. "
+            "Either set CFSOLVE_BIN/CFSOLVE_PROFILE or set PEAK_API_KEY."
+        )
+
+    def _peak_sync() -> str:
+        import cloudscraper_turnstile as _cts
+        scraper = _cts.create_scraper(api_key=Config.PEAK_API_KEY)
+        if proxy:
+            scraper.proxies = {"http": proxy, "https": proxy}
+        r = scraper.get(page_url, timeout=TS_TIMEOUT)
+        # After solving, the token is in the response cookies / HTML
+        # cloudscraper-turnstile handles the full page flow transparently
+        return r.text  # caller doesn't need the token directly — the scraper handles it
+
+    # For the full page-get flow (used by ts.get/ts.post), we need a different path
+    raise NetworkConnectionError(
+        "TurnstileClient: use ts.get()/ts.post() for full page flows — "
+        "solve_turnstile() is for token-only extraction"
+    )
+
+
+async def _get_via_scraper(
+    url: str,
+    *,
+    headers: Mapping[str, str] | None,
+    cookies: dict[str, str] | None,
+    allow_redirects: bool,
+    timeout: int,
+    proxy: str | None,
+) -> HTTPResponse:
+    """
+    Full page fetch with Turnstile solving.
+    Primary: fetch page with cf (Chrome136), extract sitekey, solve locally,
+             inject token, re-fetch.
+    Fallback: cloudscraper-turnstile (Peak.fo).
+    """
+    from VexoraBypassBot.core.exceptions import DDLException
+    from VexoraBypassBot.core.networking.turnstile_solver import solve_turnstile_local
+    from VexoraBypassBot.core.networking import cf, http
+
+    # Step 1: fetch the page to get the sitekey
+    try:
+        page_resp = await cf.get(url, headers=headers, cookies=cookies,
+                                  allow_redirects=allow_redirects, timeout=timeout)
+        html = page_resp.text or ""
+    except Exception:
+        html = ""
+
+    # Step 2: try local cfsolve if we got a page with a sitekey
+    if html:
+        try:
+            sitekey = _get_sitekey_from_page(html, url)
+            token = await solve_turnstile_local(sitekey=sitekey, page_url=url, proxy=proxy)
+
+            # Step 3: re-fetch with the token injected as a form field / cookie
+            merged_cookies = dict(cookies or {})
+            merged_cookies["cf-turnstile-response"] = token
+            resp = await cf.get(url, headers=headers, cookies=merged_cookies,
+                                 allow_redirects=allow_redirects, timeout=timeout)
+            if resp.status_code not in (403, 503):
+                return resp
+        except (DDLException, NetworkConnectionError) as local_err:
+            LOGGER.debug("Local Turnstile solve failed for %s: %s", url, local_err)
+
+    # Step 4: Peak.fo fallback via cloudscraper-turnstile
+    from VexoraBypassBot import Config
+    if not Config.PEAK_API_KEY:
+        raise NetworkConnectionError(
+            "TurnstileClient: Turnstile challenge at "
+            f"{url} — configure CFSOLVE_BIN or PEAK_API_KEY to bypass it."
+        )
+
+    def _scraper_get() -> Any:
+        import cloudscraper_turnstile as _cts
+        kwargs: dict[str, Any] = {
+            "api_key": Config.PEAK_API_KEY,
+        }
+        if proxy:
+            kwargs["proxy"] = proxy
+        scraper = _cts.create_scraper(**kwargs)
+        req_kwargs: dict[str, Any] = {
+            "allow_redirects": allow_redirects,
+            "timeout": timeout,
+        }
+        if headers:
+            req_kwargs["headers"] = headers
+        if cookies:
+            req_kwargs["cookies"] = cookies
+        if proxy:
+            req_kwargs["proxies"] = {"http": proxy, "https": proxy}
+        return scraper.get(url, **req_kwargs)
+
+    try:
+        async with _TS_SEMAPHORE:
+            r = await asyncio.to_thread(_scraper_get)
+        return _to_response(r)
+    except NetworkConnectionError:
+        raise
+    except Exception as exc:
+        _raise_from_requests_exc(exc, url)
+
+
 class TurnstileClient:
     """
-    Async wrapper around cloudscraper-turnstile.
+    Async Turnstile-solving HTTP client.
 
     Mirrors the CloudflareClient interface (cf) so bypass functions can
     use ts.get() / ts.post() identically to cf.get() / cf.post().
 
-    A single scraper session is created lazily on first use so that the
-    PEAK_API_KEY is read after Config is fully initialised.
+    Solve order: local cfsolve → Peak.fo fallback.
     """
-
-    def __init__(self) -> None:
-        self._scraper: Any = None
-        self._api_key: str | None = None
-        self._init_lock = asyncio.Lock()
-
-    def _ensure_scraper(self, proxy: str | None = None) -> Any:
-        """Return (cached) scraper or raise if key not configured."""
-        if self._scraper is not None:
-            return self._scraper
-        # Import Config lazily to avoid circular import at module level
-        from VexoraBypassBot import Config
-        key = Config.PEAK_API_KEY
-        if not key:
-            raise NetworkConnectionError(
-                "PEAK_API_KEY is not configured. "
-                "Set it to your Peak.fo API key to use Turnstile bypass."
-            )
-        self._api_key = key
-        self._scraper = _make_ts_scraper(key, proxy=proxy)
-        return self._scraper
 
     async def get(
         self,
@@ -138,27 +233,11 @@ class TurnstileClient:
         timeout: int = TS_TIMEOUT,
         proxy: str | None = None,
     ) -> HTTPResponse:
-        scraper = self._ensure_scraper(proxy=proxy)
-        if proxy and not getattr(scraper, "peak_proxy", None):
-            scraper.peak_proxy = proxy
-        kwargs: dict[str, Any] = {
-            "allow_redirects": allow_redirects,
-            "timeout": timeout,
-        }
-        if headers:
-            kwargs["headers"] = headers
-        if cookies:
-            kwargs["cookies"] = cookies
-        if proxy:
-            kwargs["proxies"] = {"http": proxy, "https": proxy}
-        try:
-            async with _TS_SEMAPHORE:
-                r = await asyncio.to_thread(scraper.get, url, **kwargs)
-            return _to_response(r)
-        except NetworkConnectionError:
-            raise
-        except Exception as exc:
-            _raise_from_requests_exc(exc, url)
+        async with _TS_SEMAPHORE:
+            return await _get_via_scraper(
+                url, headers=headers, cookies=cookies,
+                allow_redirects=allow_redirects, timeout=timeout, proxy=proxy,
+            )
 
     async def post(
         self,
@@ -171,23 +250,37 @@ class TurnstileClient:
         timeout: int = TS_TIMEOUT,
         proxy: str | None = None,
     ) -> HTTPResponse:
-        scraper = self._ensure_scraper(proxy=proxy)
-        if proxy and not getattr(scraper, "peak_proxy", None):
-            scraper.peak_proxy = proxy
-        kwargs: dict[str, Any] = {"timeout": timeout}
-        if data is not None:
-            kwargs["data"] = data
-        if json is not None:
-            kwargs["json"] = json
-        if headers:
-            kwargs["headers"] = headers
-        if cookies:
-            kwargs["cookies"] = cookies
-        if proxy:
-            kwargs["proxies"] = {"http": proxy, "https": proxy}
+        # POST flows are always via Peak.fo fallback for now — POST body
+        # bypass requires a full browser session that cfsolve doesn't support.
+        from VexoraBypassBot import Config
+        if not Config.PEAK_API_KEY:
+            raise NetworkConnectionError(
+                "TurnstileClient.post: PEAK_API_KEY is required for POST flows. "
+                "Set PEAK_API_KEY in config.env."
+            )
+
+        def _scraper_post() -> Any:
+            import cloudscraper_turnstile as _cts
+            kwargs: dict[str, Any] = {"api_key": Config.PEAK_API_KEY}
+            if proxy:
+                kwargs["proxy"] = proxy
+            scraper = _cts.create_scraper(**kwargs)
+            req_kwargs: dict[str, Any] = {"timeout": timeout}
+            if data is not None:
+                req_kwargs["data"] = data
+            if json is not None:
+                req_kwargs["json"] = json
+            if headers:
+                req_kwargs["headers"] = headers
+            if cookies:
+                req_kwargs["cookies"] = cookies
+            if proxy:
+                req_kwargs["proxies"] = {"http": proxy, "https": proxy}
+            return scraper.post(url, **req_kwargs)
+
         try:
             async with _TS_SEMAPHORE:
-                r = await asyncio.to_thread(scraper.post, url, **kwargs)
+                r = await asyncio.to_thread(_scraper_post)
             return _to_response(r)
         except NetworkConnectionError:
             raise

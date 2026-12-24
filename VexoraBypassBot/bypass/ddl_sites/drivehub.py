@@ -5,7 +5,8 @@ Flow (confirmed Dec 2026)
 --------------------------
 1. Fetch the file page using curl_cffi Chrome136 impersonation to bypass CF.
 2. Extract Turnstile sitekey and pageToken from the real page HTML.
-3. Submit both to Peak.fo Turnstile solver (with proxy).
+3. Solve Turnstile locally via cfsolve (no paid API, no browser).
+   Falls back to Peak.fo if CFSOLVE_BIN is not configured.
 4. POST the solved token to /ajax.php?ajax=verify-captcha to get secure_token.
 5. POST resolve_mirror with each target (instant → r2 → gdrive → hubcloud …)
    until a URL is returned.
@@ -28,11 +29,7 @@ from .._ddl_runtime import (
 
 async def drivehub(url: str) -> str:
     """Solve DriveHub's Turnstile gate and resolve its secure mirror link."""
-    if not Config.PEAK_API_KEY:
-        raise DDLException("DriveHub: PEAK_API_KEY is required for Turnstile solving")
     proxy = Config.next_proxy()
-    if not proxy:
-        raise DDLException("DriveHub: a configured proxy is required")
 
     # ── Step 1: fetch the page via curl_cffi (bypasses CF bot-check) ─────────
     def _fetch_page() -> tuple[str, str]:
@@ -100,34 +97,52 @@ async def drivehub(url: str) -> str:
             f"page snippet: {snippet[:200]}"
         )
 
-    # ── Steps 3–5: solve Turnstile + verify + resolve mirror ─────────────────
-    def _run_sync() -> str:
-        session = Session()
-        session.proxies.update({"http": proxy, "https": proxy})
-        session.headers.update({"User-Agent": _MOBILE_UA})
-        try:
-            # Solve Turnstile via Peak.fo
+    # ── Steps 3–5: solve Turnstile locally + verify + resolve mirror ─────────
+    # Try local cfsolve first; fall back to Peak.fo if not configured.
+    try:
+        from VexoraBypassBot.core.networking.turnstile_solver import solve_turnstile_local
+        token = await solve_turnstile_local(
+            sitekey=sitekey,
+            page_url=final_url,
+            proxy=proxy,
+            timeout=60.0,
+        )
+    except DDLException as local_err:
+        # cfsolve not configured or failed — try Peak.fo as fallback
+        if not Config.PEAK_API_KEY:
+            raise DDLException(
+                f"DriveHub: local Turnstile solver failed ({local_err}) and "
+                "PEAK_API_KEY is not configured as fallback. "
+                "Either set CFSOLVE_BIN or set PEAK_API_KEY."
+            ) from local_err
+        # Peak.fo fallback (synchronous, run in thread)
+        def _peak_solve() -> str:
+            session = Session()
+            if proxy:
+                session.proxies.update({"http": proxy, "https": proxy})
+            session.headers.update({"User-Agent": _MOBILE_UA})
             peak = session.post(
                 "https://api.peak.fo/solve",
                 headers={"X-API-Key": Config.PEAK_API_KEY},
-                json={
-                    "task_type": "turnstiletask",
-                    "url": final_url,
-                    "sitekey": sitekey,
-                    "proxy": proxy,
-                },
+                json={"task_type": "turnstiletask", "url": final_url, "sitekey": sitekey, "proxy": proxy},
                 timeout=90,
             )
             peak.raise_for_status()
             peak_data = peak.json()
-            token = (peak_data.get("data") or {}).get("token")
-            if not peak_data.get("success") or not token:
-                if peak_data.get("error_code") == "challenge_flagged":
+            t = (peak_data.get("data") or {}).get("token")
+            if not peak_data.get("success") or not t:
+                if peak_data.get("error_code") == "challenge_flagged" and proxy:
                     Config.ban_proxy(proxy)
-                raise DDLException(
-                    f"DriveHub: Peak solve failed — {peak_data.get('error', peak_data)}"
-                )
+                raise DDLException(f"DriveHub: Peak fallback failed — {peak_data.get('error', peak_data)}")
+            return t
+        token = await _to_thread(_peak_solve)
 
+    def _run_sync(ts_token: str) -> str:
+        session = Session()
+        if proxy:
+            session.proxies.update({"http": proxy, "https": proxy})
+        session.headers.update({"User-Agent": _MOBILE_UA})
+        try:
             parsed = urlparse(final_url)
             base = f"{parsed.scheme}://{parsed.netloc}"
             file_id = parsed.path.rstrip("/").split("/")[-1]
@@ -135,7 +150,7 @@ async def drivehub(url: str) -> str:
             # Verify captcha token
             verify = session.post(
                 f"{base}/ajax.php?ajax=verify-captcha",
-                json={"token": token, "id": file_id, "pt": page_token},
+                json={"token": ts_token, "id": file_id, "pt": page_token},
                 headers={"Content-Type": "application/json"},
                 timeout=30,
             )
@@ -176,4 +191,4 @@ async def drivehub(url: str) -> str:
         except Exception as e:
             raise DDLException(f"DriveHub: {type(e).__name__}") from e
 
-    return await _to_thread(_run_sync)
+    return await _to_thread(_run_sync, token)
