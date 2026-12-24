@@ -154,7 +154,11 @@ async def drivehub(url: str) -> str:
 
     def _run_sync(ts_token: str) -> str:
         session = Session()
-        if proxy:
+        # For captcha-off (empty token), the PHPSESSID is bound to the IP that fetched
+        # the page (Render's own IP). Don't apply a proxy or the session IP changes.
+        # For Turnstile-solved tokens, use the same proxy the token was solved with.
+        use_proxy = proxy and ts_token != ""
+        if use_proxy:
             session.proxies.update({"http": proxy, "https": proxy})
         session.headers.update({"User-Agent": _MOBILE_UA})
         # Carry the PHPSESSID cookie from the page fetch — required for verify-captcha
@@ -177,7 +181,7 @@ async def drivehub(url: str) -> str:
             if not verified.get("success") or not verified.get("secure_token"):
                 raise DDLException(
                     f"DriveHub: captcha verification failed — "
-                    f"{verified.get('message', verified)}"
+                    f"{verified.get('error') or verified.get('message') or verified}"
                 )
 
             secure_token = verified["secure_token"]
