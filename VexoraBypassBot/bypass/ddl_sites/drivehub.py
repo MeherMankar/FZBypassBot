@@ -41,7 +41,7 @@ async def drivehub(url: str) -> str:
     def _fetch_page() -> tuple[str, str, dict]:
         """Returns (html, final_url, cookies). Uses Chrome136 TLS fingerprint."""
         c = cSession()
-        r = c.get(url, impersonate="chrome136", timeout=30, allow_redirects=True)
+        r = c.get(url, impersonate="chrome136", timeout=30, allow_redirects=True, verify=False)
         if r.status_code != 200:
             raise DDLException(f"DriveHub: page fetch returned HTTP {r.status_code}")
         return r.text, str(r.url), dict(r.cookies)
@@ -158,33 +158,40 @@ async def drivehub(url: str) -> str:
                 return t
             token_to_use = await _to_thread(_peak_solve)
 
-    def _run_sync(ts_token: str) -> str:
-        session = Session()
-        # For captcha-off (empty token), the PHPSESSID is bound to the IP that fetched
-        # the page (Render's own IP). Don't apply a proxy or the session IP changes.
-        # For Turnstile-solved tokens, use the same proxy the token was solved with.
-        use_proxy = proxy and ts_token != ""
-        if use_proxy:
-            session.proxies.update({"http": proxy, "https": proxy})
-        # Must match the UA curl_cffi used to fetch the page (UA mismatch check)
-        session.headers.update({"User-Agent": _CHROME_UA})
-        # Carry the PHPSESSID cookie from the page fetch — required for verify-captcha
-        if page_cookies:
-            session.cookies.update(page_cookies)
-        try:
-            parsed = urlparse(final_url)
-            base = f"{parsed.scheme}://{parsed.netloc}"
-            file_id = parsed.path.rstrip("/").split("/")[-1]
+    # ── Steps 4–5: verify token + resolve mirror (curl_cffi — same session) ──
+    # Use curl_cffi for all subsequent requests so IP, UA, and TLS fingerprint
+    # exactly match the page fetch that created the PHPSESSID session.
+    async def _verify_and_resolve(ts_token: str) -> str:
+        from curl_cffi.requests import AsyncSession as _AsyncSession
+        import json as _json
+
+        parsed = urlparse(final_url)
+        base = f"{parsed.scheme}://{parsed.netloc}"
+        file_id = parsed.path.rstrip("/").split("/")[-1]
+
+        # For captcha-off (empty token), no proxy — session is bound to Render's IP
+        # For Turnstile-solved tokens, use the proxy the token was solved with
+        proxy_kwargs = {}
+        if proxy and ts_token != "":
+            proxy_kwargs = {"proxies": {"http": proxy, "https": proxy}}
+
+        async with _AsyncSession() as sess:
+            # Inject cookies from page fetch
+            for k, v in (page_cookies or {}).items():
+                sess.cookies.set(k, v, domain=parsed.netloc)
 
             # Verify captcha token
-            verify = session.post(
+            verify_resp = await sess.post(
                 f"{base}/ajax.php?ajax=verify-captcha",
                 json={"token": ts_token, "id": file_id, "pt": page_token},
-                headers={"Content-Type": "application/json"},
+                impersonate="chrome136",
+                headers={"Referer": final_url},
                 timeout=30,
+                verify=False,
+                **proxy_kwargs,
             )
-            verify.raise_for_status()
-            verified = verify.json()
+            verify_resp.raise_for_status()
+            verified = verify_resp.json()
             if not verified.get("success") or not verified.get("secure_token"):
                 raise DDLException(
                     f"DriveHub: captcha verification failed — "
@@ -196,28 +203,30 @@ async def drivehub(url: str) -> str:
 
             # Resolve mirror — try targets in priority order
             for target in ["instant", "r2", "gdrive", "hubcloud", *targets]:
-                response = session.post(
+                mirror_resp = await sess.post(
                     final_url,
                     data={
                         "ajax_secure_action": "resolve_mirror",
                         "secure_token": secure_token,
                         "target": target,
                     },
-                    headers={"X-Requested-With": "XMLHttpRequest"},
+                    impersonate="chrome136",
+                    headers={
+                        "X-Requested-With": "XMLHttpRequest",
+                        "Referer": final_url,
+                    },
                     timeout=30,
+                    verify=False,
+                    **proxy_kwargs,
                 )
-                if response.ok:
+                if mirror_resp.status_code == 200:
                     try:
-                        resolved = response.json()
+                        resolved = mirror_resp.json()
                     except Exception:
                         continue
                     if resolved.get("url"):
                         return resolved["url"]
 
-            raise DDLException("DriveHub: no secure mirror URL returned")
-        except DDLException:
-            raise
-        except Exception as e:
-            raise DDLException(f"DriveHub: {type(e).__name__}") from e
+        raise DDLException("DriveHub: no secure mirror URL returned")
 
-    return await _to_thread(_run_sync, token_to_use)
+    return await _verify_and_resolve(token_to_use)
