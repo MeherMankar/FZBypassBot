@@ -6,7 +6,8 @@ requests           # sync HTTP — drivehub Turnstile solve, drivescript, misc s
 
 # Cloudflare / anti-bot bypass
 cloudscraper       # CF JS-challenge bypass — arolinks, cinevood, vplink
-cloudscraper-turnstile  # Turnstile solver via Peak.fo — gettolink, turnstile_adapter
+cloudscraper-turnstile  # Turnstile solver via Peak.fo — gettolink, turnstile_adapter (fallback)
+cfsolve-python     # Local Turnstile solver (Linux x86_64 only) — no browser, no paid API
 
 # HTML parsing
 bs4                # BeautifulSoup — all scrapers
