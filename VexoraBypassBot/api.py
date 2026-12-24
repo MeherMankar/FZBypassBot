@@ -384,7 +384,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if labelled:
                     site = url.split("/")[2].split(".")[0]
                     results.append({
-                        "site": site, "page_url": url, "title": title, "year": year,
+                        "site": site, "page_url": url, "title": title,
+                        "clean_title": _clean_site_title(title),
+                        "year": year,
                         "ok": True,
                         "links": [item["url"] for item in labelled],
                         "link_labels": labelled,
@@ -424,7 +426,7 @@ class ApiHandler(BaseHTTPRequestHandler):
 
             _json_response(self, 200, {
                 "ok": True,
-                "hits": [{"url": h.url, "title": h.title, "site": h.site, "year": h.year} for h in hits],
+                "hits": [{"url": h.url, "title": h.title, "clean_title": h.clean_title, "site": h.site, "year": h.year} for h in hits],
             })
             return
 
@@ -495,6 +497,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                         "site": hit.site,
                         "page_url": hit.url,
                         "title": hit.title,
+                        "clean_title": hit.clean_title,
                         "year": hit.year,
                         "ok": len(labelled) > 0,
                         "links": [item["url"] for item in labelled],

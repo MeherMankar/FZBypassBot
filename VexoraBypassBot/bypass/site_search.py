@@ -30,6 +30,43 @@ class SearchHit(NamedTuple):
     title: str
     site: str
     year: str
+    clean_title: str = ""   # title stripped of quality/language tags for TMDB lookup
+
+
+# ── Title cleaning ─────────────────────────────────────────────────────────────
+
+# Patterns that appear after the real movie/series title on index sites:
+#   "Avengers Doomsday (2026) [Hindi-English] 4K 1080p 720p 480p WEB-DL ESubs"
+#   "The Substitute Season 1 (2026) [Hindi-Korean] 1080p Amazon WEB-DL"
+_QUALITY_SUFFIX_RE = re.compile(
+    r"""
+    # quality resolution tags
+    \b(?:2160p|4k|1080p|720p|480p|360p|hdrip|bluray|blu-ray|webrip|web-dl|
+         webdl|hdtv|dvdrip|dvd|bdrip|hd|fhd|uhd|hevc|x264|x265|h264|h265|
+         av1|esub|esubs?|sub|subs?|dubbed?|
+         (?:amazon|netflix|hotstar|disney|zee5|sonyliv|prime|jio|mx)\s*(?:web-?dl|original)?)
+    .*$       # strip everything from this tag onwards
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+_LANG_BRACKET_RE = re.compile(r"\s*\[.*?\]")  # e.g. [Hindi-English]
+_SITE_SUFFIX_RE = re.compile(r"\s*[-–|]\s*(?:extraflix|vegamoviez|hdhub4u|filmyfly|bollyflix|hdwebmovies|4khdhub).*$", re.IGNORECASE)
+_MULTI_SPACE_RE = re.compile(r"\s{2,}")
+
+
+def _clean_site_title(raw: str) -> str:
+    """
+    Strip quality/resolution/language suffixes from a site post title.
+
+    Input:  "Avengers: Doomsday (2026) [Hindi-English] 4K 2160p 1080p WEB-DL ESubs"
+    Output: "Avengers: Doomsday (2026)"
+    """
+    t = raw.strip()
+    t = _SITE_SUFFIX_RE.sub("", t)   # remove "– ExtraFlix" etc.
+    t = _LANG_BRACKET_RE.sub("", t)  # remove [Hindi-English]
+    t = _QUALITY_SUFFIX_RE.sub("", t).strip()
+    t = _MULTI_SPACE_RE.sub(" ", t).strip(" –-|")
+    return t or raw.strip()
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
@@ -119,7 +156,7 @@ def _extract_links(html: str, host: str, query: str, year: str) -> list[SearchHi
                 continue
             if href not in seen and _title_matches(query, text, year):
                 seen.add(href)
-                hits.append(SearchHit(url=href, title=text, site="", year=_extract_year(text)))
+                hits.append(SearchHit(url=href, title=text, site="", year=_extract_year(text), clean_title=_clean_site_title(text)))
 
     # Fallback: scan all same-host links
     if not hits:
@@ -140,7 +177,7 @@ def _extract_links(html: str, host: str, query: str, year: str) -> list[SearchHi
                 continue
             if href not in seen and _title_matches(query, text, year):
                 seen.add(href)
-                hits.append(SearchHit(url=href, title=text, site="", year=_extract_year(text)))
+                hits.append(SearchHit(url=href, title=text, site="", year=_extract_year(text), clean_title=_clean_site_title(text)))
 
     return hits[:5]
 
@@ -174,7 +211,7 @@ async def _fetch_search(url: str, host: str, query: str, year: str, site_label: 
 
     hits = _extract_links(text, host, query, year)
     LOGGER.info(f"[site_search] {site_label} extracted {len(hits)} hit(s)")
-    return [SearchHit(url=h.url, title=h.title, site=site_label, year=h.year) for h in hits]
+    return [SearchHit(url=h.url, title=h.title, site=site_label, year=h.year, clean_title=_clean_site_title(h.title)) for h in hits]
 
 
 
@@ -208,6 +245,7 @@ def _wp_api_hits(posts: list, query: str, year: str, site: str) -> list[SearchHi
                 title=post_title,
                 site=site,
                 year=_extract_year(post_title),
+                clean_title=_clean_site_title(post_title),
             ))
     return hits
 
@@ -299,6 +337,7 @@ def _typesense_hits(
                 title=post_title,
                 site=site,
                 year=_extract_year(post_title),
+                clean_title=_clean_site_title(post_title),
             ))
             if len(hits) >= max_hits:
                 break
@@ -341,6 +380,7 @@ def _filmyfly_api_hits(
                 title=post_title,
                 site="filmyfly",
                 year=_extract_year(post_title) or str(item.get("year") or "").strip(),
+                clean_title=_clean_site_title(post_title),
             ))
             if len(hits) >= max_hits:
                 break
@@ -536,7 +576,7 @@ async def _probe_slug(base_url: str, slug: str, site_label: str, title: str, yea
         return None
     page_title = re.search(r"<title[^>]*>([^<]+)", text)
     display = (page_title.group(1).split("|")[0].split("–")[0].strip() if page_title else title)
-    return SearchHit(url=url, title=display, site=site_label, year=year or _extract_year(display))
+    return SearchHit(url=url, title=display, site=site_label, year=year or _extract_year(display), clean_title=_clean_site_title(display))
 
 
 async def search_by_slug(title: str, year: str = "") -> list[SearchHit]:
