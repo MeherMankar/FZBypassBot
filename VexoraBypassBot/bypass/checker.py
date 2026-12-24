@@ -338,6 +338,17 @@ async def direct_link_checker(link, onlylink=False):
         or _has_host_label(domain, "ay") and domain and domain.endswith(".gy")
     ):
         blink = await adfly(link)
+    # ── Generic API pattern decoders (no HTTP needed) ─────────────────────
+    elif decode_fpage_api(link) is not None:
+        return decode_fpage_api(link)
+    elif decode_quick_api(link) is not None:
+        return decode_quick_api(link)
+    # ── pdisk.pro ──────────────────────────────────────────────────────────
+    elif _has_host_label(domain, "pdisk"):
+        return await pdisk(link)
+    # ── AdLinkFly network (50+ Indian shorteners, same links/go pattern) ──
+    elif get_adlinkfly_config(domain or "") is not None:
+        blink = await adlinkfly(link, domain or "")
     elif _is_provider_url(link, "bit", "shorturl", "t") or (
         domain and ".short." in domain
     ):
