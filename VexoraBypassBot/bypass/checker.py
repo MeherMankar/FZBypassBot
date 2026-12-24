@@ -79,6 +79,7 @@ def is_excep_link(url):
             "get-to",
             "just2earn",
             "vegamoviez",
+            "filesdl",
         )
     )
 
@@ -146,6 +147,8 @@ async def direct_link_checker(link, onlylink=False):
         return await drivescript(link, Config.HUBDRIVE_CRYPT, "HubDrive")
     if _has_host_label(domain, "drivehub"):
         return await drivehub(link)
+    if _has_host_label(domain, "filesdl"):
+        return await filesdl(link)
     if _has_host_label(domain, "katdrive"):
         return await drivescript(link, Config.KATDRIVE_CRYPT, "KatDrive")
     if _has_host_label(domain, "drivefire"):

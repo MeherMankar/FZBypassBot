@@ -54,4 +54,5 @@ from .shorteners.shortxlinks import shortxlinks
 from .ddl_sites.nexdrive import nexdrive
 from .scrapers.eonmovies import eonmovies
 from .ddl_sites.toxcloud import toxcloud
+from .ddl_sites.filesdl import filesdl
 gdshare = gcloud

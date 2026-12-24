@@ -26,10 +26,46 @@ async def drivehub(url: str) -> str:
         try:
             page = session.get(url, timeout=30)
             page.raise_for_status()
-            sitekey_m = _re.search(r'data-sitekey="([^"]+)"', page.text)
-            page_token_m = _re.search(r"const pageToken = '([^']+)'", page.text)
-            if not sitekey_m or not page_token_m:
-                raise DDLException("DriveHub: Turnstile parameters not found")
+
+            # ── Extract Turnstile sitekey ────────────────────────────────────
+            # Try multiple patterns — the site rotates attribute names
+            sitekey: str | None = None
+            for pattern in (
+                r'data-sitekey=["\']([^"\']+)["\']',
+                r'sitekey["\']?\s*[:=]\s*["\']([^"\']+)["\']',
+                r'"siteKey"\s*:\s*"([^"]+)"',
+                r'turnstile\.render\([^,]*,\s*\{[^}]*key\s*:\s*["\']([^"\']+)["\']',
+            ):
+                m = _re.search(pattern, page.text)
+                if m:
+                    sitekey = m.group(1)
+                    break
+
+            # ── Extract page token ───────────────────────────────────────────
+            # Multiple naming conventions observed across drivehub deployments
+            page_token: str | None = None
+            for pattern in (
+                r"(?:const|var|let)\s+pageToken\s*=\s*['\"]([^'\"]+)['\"]",
+                r"(?:const|var|let)\s+pt\s*=\s*['\"]([^'\"]+)['\"]",
+                r'"pageToken"\s*:\s*"([^"]+)"',
+                r"pageToken\s*[:=]\s*['\"]([^'\"]+)['\"]",
+                r'data-page-token=["\']([^"\']+)["\']',
+                r'data-pt=["\']([^"\']+)["\']',
+            ):
+                m = _re.search(pattern, page.text)
+                if m:
+                    page_token = m.group(1)
+                    break
+
+            if not sitekey or not page_token:
+                # Dump a short snippet for diagnostics
+                snippet = page.text[:500].replace("\n", " ")
+                raise DDLException(
+                    f"DriveHub: Turnstile parameters not found "
+                    f"(sitekey={'✓' if sitekey else '✗'}, "
+                    f"pageToken={'✓' if page_token else '✗'}) — "
+                    f"page snippet: {snippet[:120]}"
+                )
 
             peak = session.post(
                 "https://api.peak.fo/solve",
@@ -37,7 +73,7 @@ async def drivehub(url: str) -> str:
                 json={
                     "task_type": "turnstiletask",
                     "url": page.url,
-                    "sitekey": sitekey_m.group(1),
+                    "sitekey": sitekey,
                     "proxy": proxy,
                 },
                 timeout=90,
@@ -61,7 +97,7 @@ async def drivehub(url: str) -> str:
                 json={
                     "token": token,
                     "id": urlparse(page.url).path.rstrip("/").split("/")[-1],
-                    "pt": page_token_m.group(1),
+                    "pt": page_token,
                 },
                 headers={"Content-Type": "application/json"},
                 timeout=30,
