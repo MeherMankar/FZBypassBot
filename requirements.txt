@@ -1,16 +1,27 @@
-aiohttp
-bs4
-cfscrape
-cloudscraper
-cloudscraper-turnstile
-curl_cffi
-httpx
-lxml
-psycopg[binary]>=3.2,<4
-psutil
-requests
-urllib3>=2.0
-uvloop; sys_platform != "win32"
-wreq
-wzgram[fast]
-pycryptodome
+# HTTP clients
+curl_cffi          # Chrome136 TLS impersonation — gdflix, drivehub, filesdl, justpaste
+httpx              # async HTTP — primary client via VexoraBypassBot.core.networking.http
+wreq               # Rust-backed Chrome136 wreq — primary cf client (cfscrape_adapter)
+requests           # sync HTTP — drivehub Turnstile solve, drivescript, misc sync paths
+
+# Cloudflare / anti-bot bypass
+cloudscraper       # CF JS-challenge bypass — arolinks, cinevood, vplink
+cloudscraper-turnstile  # Turnstile solver via Peak.fo — gettolink, turnstile_adapter
+
+# HTML parsing
+bs4                # BeautifulSoup — all scrapers
+lxml               # XML/HTML parser backend for some scrapers
+
+# Crypto
+pycryptodome       # AES-128-CBC — filesdl vDDoS cookie solver
+
+# Database
+psycopg[binary]>=3.2,<4  # PostgreSQL — api_keys (optional; falls back to SQLite)
+
+# System
+psutil             # process/memory stats — /status endpoint
+urllib3>=2.0       # HTTP layer used by requests
+uvloop; sys_platform != "win32"  # fast asyncio event loop on Linux
+
+# Telegram client
+wzgram[fast]       # Telegram MTProto client
