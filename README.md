@@ -9,7 +9,7 @@
 
 <i>A **Fast, Async, Multi-Threaded Bypass Telegram Bot** for mass-bypassing shorteners and extracting direct download links.</i>
 
-[**Demo Bot**](https://t.me/teradownr0bot) | [**Supported Sites**](#supported-sites) | [**Support**](https://t.me/meherpatil)
+[**Demo Bot**](https://t.me/VexoraBypassBot) | [**Supported Sites**](#supported-sites) | [**Support**](https://t.me/meherpatil)
 
 [**Contributor guide**](CONTRIBUTING.md) | [**Resolver flows**](RESOLVERS.md)
 
