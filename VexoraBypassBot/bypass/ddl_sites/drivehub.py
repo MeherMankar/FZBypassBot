@@ -27,6 +27,12 @@ from .._ddl_runtime import (
 )
 
 
+_CHROME_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+)
+
+
 async def drivehub(url: str) -> str:
     """Solve DriveHub's Turnstile gate and resolve its secure mirror link."""
     proxy = Config.next_proxy()
@@ -160,7 +166,8 @@ async def drivehub(url: str) -> str:
         use_proxy = proxy and ts_token != ""
         if use_proxy:
             session.proxies.update({"http": proxy, "https": proxy})
-        session.headers.update({"User-Agent": _MOBILE_UA})
+        # Must match the UA curl_cffi used to fetch the page (UA mismatch check)
+        session.headers.update({"User-Agent": _CHROME_UA})
         # Carry the PHPSESSID cookie from the page fetch — required for verify-captcha
         if page_cookies:
             session.cookies.update(page_cookies)
