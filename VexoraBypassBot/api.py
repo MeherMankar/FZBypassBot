@@ -481,7 +481,7 @@ class ApiHandler(BaseHTTPRequestHandler):
 
         # ── POST /search-and-bypass ───────────────────────────────────────────
         # Find movie pages AND resolve all download links in one call.
-        # Request:  {"title": "Avengers", "year": "2024"}
+        # Request:  {"title": "Avengers", "year": "2024", "max_hits": 10}
         # Response: {"ok": true, "results": [{"site": "...", "page_url": "...", "links": ["...", "..."]}]}
         if path == "/search-and-bypass":
             title = body.get("title", "").strip()
@@ -489,13 +489,14 @@ class ApiHandler(BaseHTTPRequestHandler):
                 _json_response(self, 400, {"ok": False, "error": "Missing 'title' field"})
                 return
             year = str(body.get("year", "")).strip()
+            max_hits = min(int(body.get("max_hits", 10)), 20)
 
             from VexoraBypassBot.bypass.site_search import search_all_sites
             from VexoraBypassBot.bypass.checker import direct_link_checker
 
-            # Step 1: search all sites
+            # Step 1: search all sites — same as the Telegram /search command
             search_future = asyncio.run_coroutine_threadsafe(
-                search_all_sites(title, year, max_hits=3),
+                search_all_sites(title, year, max_hits=max_hits),
                 loop,
             )
             try:
@@ -521,7 +522,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 loop,
             )
             try:
-                bypass_results = bypass_future.result(timeout=90)
+                bypass_results = bypass_future.result(timeout=150)
             except Exception as e:
                 _json_response(self, 500, {"ok": False, "error": f"Bypass failed: {e}"})
                 return
