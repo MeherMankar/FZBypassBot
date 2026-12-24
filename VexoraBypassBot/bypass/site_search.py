@@ -35,36 +35,78 @@ class SearchHit(NamedTuple):
 
 # ── Title cleaning ─────────────────────────────────────────────────────────────
 
-# Patterns that appear after the real movie/series title on index sites:
-#   "Avengers Doomsday (2026) [Hindi-English] 4K 1080p 720p 480p WEB-DL ESubs"
-#   "The Substitute Season 1 (2026) [Hindi-Korean] 1080p Amazon WEB-DL"
+# Strip everything from the first quality/release-type tag onwards.
 _QUALITY_SUFFIX_RE = re.compile(
     r"""
-    # quality resolution tags
-    \b(?:2160p|4k|1080p|720p|480p|360p|hdrip|bluray|blu-ray|webrip|web-dl|
-         webdl|hdtv|dvdrip|dvd|bdrip|hd|fhd|uhd|hevc|x264|x265|h264|h265|
-         av1|esub|esubs?|sub|subs?|dubbed?|
-         (?:amazon|netflix|hotstar|disney|zee5|sonyliv|prime|jio|mx)\s*(?:web-?dl|original)?)
-    .*$       # strip everything from this tag onwards
+    \b(?:2160p|4k|1440p|1080p|720p|480p|360p|
+         hdrip|bluray|blu-ray|bdrip|webrip|web-dl|webdl|hdtv|dvdrip|dvd|
+         fhd|uhd|hevc|x264|x265|h264|h265|av1|
+         esubs?\b|
+         dual[\s._-]?audio|multi[\s._-]?audio|
+         dubbed?\b|
+         hollywood\s+movie|bollywood\s+movie|
+         (?:amazon|netflix|hotstar|disney|zee5|sonyliv|prime|jio|mx)
+           \s*(?:web-?dl|original|exclusive)?)
+    .*$
     """,
     re.IGNORECASE | re.VERBOSE,
 )
-_LANG_BRACKET_RE = re.compile(r"\s*\[.*?\]")  # e.g. [Hindi-English]
-_SITE_SUFFIX_RE = re.compile(r"\s*[-–|]\s*(?:extraflix|vegamoviez|hdhub4u|filmyfly|bollyflix|hdwebmovies|4khdhub).*$", re.IGNORECASE)
+
+# Language tags in bracket styles — only match when bracket contains a language keyword
+# Use non-greedy but stop before consuming a year like (2025)
+_LANG_BRACKET_RE = re.compile(
+    r"\s*"
+    r"(?:"
+    # Square or curly brackets — safe to consume closing bracket
+    r"\[[^\]]*(?:hindi|english|tamil|telugu|korean|japanese|chinese|malayalam|kannada|bengali|marathi|dual|multi|dubbed)[^\]]*\]"
+    r"|"
+    r"\{[^}]*(?:hindi|english|tamil|telugu|korean|japanese|chinese|malayalam|kannada|bengali|marathi|dual|multi|dubbed)[^}]*\}"
+    r"|"
+    # Round brackets — only match if content doesn't look like a year
+    r"\((?!\d{4}\))(?:[^)]*?)(?:hindi|english|tamil|telugu|korean|japanese|chinese|malayalam|kannada|bengali|marathi|dual|multi|dubbed)(?:[^)]*?)\)"
+    r")",
+    re.IGNORECASE,
+)
+
+# Curly-brace quality tags: {Hindi-English}1080p, {English With Subtitles}
+_CURLY_TAG_RE = re.compile(r"\s*\{[^}]*\}")
+
+# Site name suffixes: "– ExtraFlix", "| VegaMovieZ.TV", "» FilmyFly 2026"
+_SITE_SUFFIX_RE = re.compile(
+    r"\s*[-–|»]\s*(?:extraflix|vegamoviez|hdhub4u|filmyfly|bollyflix|hdwebmovies|4khdhub|filmycab|filmyfiy).*$",
+    re.IGNORECASE,
+)
+
+# Leading noise: "Download ", "Watch ", "Free "
+_LEADING_NOISE_RE = re.compile(r"^(?:download|watch|free|stream)\s+", re.IGNORECASE)
+
 _MULTI_SPACE_RE = re.compile(r"\s{2,}")
 
 
 def _clean_site_title(raw: str) -> str:
     """
-    Strip quality/resolution/language suffixes from a site post title.
+    Strip quality/resolution/language suffixes from a site post title,
+    leaving only the movie/series name and year.
 
-    Input:  "Avengers: Doomsday (2026) [Hindi-English] 4K 2160p 1080p WEB-DL ESubs"
-    Output: "Avengers: Doomsday (2026)"
+    Examples:
+      "Download How to Train Your Dragon (2025) Dual Audio (Hindi DD5.1-English)"
+        → "How to Train Your Dragon (2025)"
+
+      "Avengers: Doomsday (2026) [Hindi-English] 4K 2160p 1080p WEB-DL ESubs"
+        → "Avengers: Doomsday (2026)"
+
+      "How to Train Your Dragon (2025) (Hindi + English) Dual Audio Hollywood Movie HD"
+        → "How to Train Your Dragon (2025)"
+
+      "RRR (2022) {Hindi-English}1080p BluRay"
+        → "RRR (2022)"
     """
     t = raw.strip()
-    t = _SITE_SUFFIX_RE.sub("", t)   # remove "– ExtraFlix" etc.
-    t = _LANG_BRACKET_RE.sub("", t)  # remove [Hindi-English]
-    t = _QUALITY_SUFFIX_RE.sub("", t).strip()
+    t = _LEADING_NOISE_RE.sub("", t)      # strip "Download " prefix
+    t = _SITE_SUFFIX_RE.sub("", t)        # strip "– ExtraFlix" etc.
+    t = _LANG_BRACKET_RE.sub("", t)       # strip (Hindi + English), [Hindi-English]
+    t = _CURLY_TAG_RE.sub("", t)          # strip {Hindi-English}
+    t = _QUALITY_SUFFIX_RE.sub("", t)     # strip from first quality tag onwards
     t = _MULTI_SPACE_RE.sub(" ", t).strip(" –-|")
     return t or raw.strip()
 
