@@ -489,7 +489,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 _json_response(self, 400, {"ok": False, "error": "Missing 'title' field"})
                 return
             year = str(body.get("year", "")).strip()
-            max_hits = min(int(body.get("max_hits", 10)), 20)
+            max_hits = min(int(body.get("max_hits", 20)), 30)
 
             from VexoraBypassBot.bypass.site_search import search_all_sites
             from VexoraBypassBot.bypass.checker import direct_link_checker
@@ -522,7 +522,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 loop,
             )
             try:
-                bypass_results = bypass_future.result(timeout=150)
+                bypass_results = bypass_future.result(timeout=180)
             except Exception as e:
                 _json_response(self, 500, {"ok": False, "error": f"Bypass failed: {e}"})
                 return
