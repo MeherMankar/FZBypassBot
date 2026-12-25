@@ -338,6 +338,15 @@ async def direct_link_checker(link, onlylink=False):
         or _has_host_label(domain, "ay") and domain and domain.endswith(".gy")
     ):
         blink = await adfly(link)
+    # ── WordPress SafeLink intermediates (linkshortx, xpshort, bindaaslinks) ─
+    elif _is_provider_url(link, "linkshortx", "hindisink"):
+        blink = await wpsakinlink(link)
+    # ── indianshortner.in — JS redirect to fin.indianshortner.in ──────────
+    elif _is_provider_url(link, "indianshortner"):
+        blink = await indianshortner(link)
+    # ── adrinolinks.in / adrinolinks.com ──────────────────────────────────
+    elif _is_provider_url(link, "adrinolinks"):
+        blink = await adrinolinks_bypass(link)
     # ── Generic API pattern decoders (no HTTP needed) ─────────────────────
     elif decode_fpage_api(link) is not None:
         return decode_fpage_api(link)

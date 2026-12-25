@@ -64,4 +64,7 @@ from .shorteners.lootlink import lootlink
 from .shorteners.adlinkfly import adlinkfly, get_adlinkfly_config
 from .shorteners.shortner_api import shortner_api, decode_fpage_api, decode_quick_api
 from .shorteners.pdisk import pdisk
+from .shorteners.wpsakinlink import wpsakinlink
+from .shorteners.indianshortner import indianshortner
+from .shorteners.adrinolinks import adrinolinks as adrinolinks_bypass
 gdshare = gcloud
