@@ -230,7 +230,7 @@ async def _resolve_intermediate_links(result: str) -> str:
     Links that fail to resolve are left unchanged.
     """
     import re
-    from VexoraBypassBot.bypass.checker import direct_link_checker
+    from VexoraBypassBot.core.resolver_queue import resolve_link
     from VexoraBypassBot.core.exceptions import DDLException
 
     # Extract all unique hrefs from the result
@@ -241,7 +241,7 @@ async def _resolve_intermediate_links(result: str) -> str:
     # Resolve concurrently, capture exceptions
     async def _try_resolve(url: str):
         try:
-            resolved = await direct_link_checker(url)
+            resolved = await resolve_link(url)
             # Only use plain string results (not formatted HTML from scrapers)
             if isinstance(resolved, str) and not resolved.startswith("<"):
                 return url, resolved

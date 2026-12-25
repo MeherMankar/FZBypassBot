@@ -21,7 +21,8 @@ from VexoraBypassBot import Config, Bypass, LOGGER
 from VexoraBypassBot.core.commands import BotCommands
 from VexoraBypassBot.core.bot_utils import AuthChatsTopics
 from VexoraBypassBot.bypass.site_search import search_all_sites
-from VexoraBypassBot.bypass.checker import direct_link_checker, is_excep_link
+from VexoraBypassBot.bypass.checker import is_excep_link
+from VexoraBypassBot.core.resolver_queue import resolve_link
 from VexoraBypassBot.core.exceptions import DDLException
 
 
@@ -34,7 +35,7 @@ async def _resolve_links_in_text(text: str) -> str:
 
     async def _try(url: str):
         try:
-            r = await direct_link_checker(url)
+            r = await resolve_link(url)
             if isinstance(r, str) and not r.startswith("<"):
                 return url, r
         except Exception:
@@ -122,7 +123,7 @@ async def search_cmd(client, message):
 
     for hit in hits:
         try:
-            result = await direct_link_checker(hit.url)
+            result = await resolve_link(hit.url)
         except DDLException as e:
             output_parts.append(
                 f"┏ <b>{hit.site.upper()}</b>\n"

@@ -292,6 +292,11 @@ API keys and site watchers share one database. SQLite is the default; set
 to use Neon instead. If using SQLite on an ephemeral host, attach persistent
 storage and set `VEXORABYPASSBOT_DB_PATH` to a file on that volume (for example,
 `/data/api_keys.db`) to retain data across container replacements.
+Resolver work is capped at 8 concurrent jobs with up to 32 queued; excess
+Telegram links receive a retry message, and API overload returns HTTP 429 or
+503 with `Retry-After`. Redis is not required for this protection. Use a
+Redis-backed durable queue only if you later split resolution into separate
+worker processes and need jobs to survive restarts.
 
 ### VPS / Docker
 ```bash

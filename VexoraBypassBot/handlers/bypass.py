@@ -12,7 +12,8 @@ from wzgram.enums import MessageEntityType
 from wzgram.errors import QueryIdInvalid
 
 from VexoraBypassBot import Config, Bypass, LOGGER
-from VexoraBypassBot.bypass.checker import direct_link_checker, is_excep_link
+from VexoraBypassBot.bypass.checker import is_excep_link
+from VexoraBypassBot.core.resolver_queue import resolve_link
 from VexoraBypassBot.core.bot_utils import AuthChatsTopics, AuthChannels, convert_time, BypassFilter
 
 # Image/poster CDN domains that appear as decorative TEXT_LINK entities — skip silently
@@ -62,7 +63,7 @@ async def bypass_check(client, message):
             if not any(s in host for s in _SKIP_DOMAINS):
                 no += 1
                 tlinks.append(link)
-                atasks.append(create_task(direct_link_checker(link)))
+                atasks.append(create_task(resolve_link(link)))
             link = ""
 
     completed_tasks = await gather(*atasks, return_exceptions=True)
@@ -164,7 +165,7 @@ async def channel_bypass(client, message):
         if any(s in host for s in _SKIP_DOMAINS):
             continue
         links.append(link)
-        atasks.append(create_task(direct_link_checker(link)))
+        atasks.append(create_task(resolve_link(link)))
 
     if not atasks:
         return
@@ -212,7 +213,7 @@ async def inline_query(client, query):
     if link:
         start = time()
         try:
-            bp_link = await direct_link_checker(link, True)
+            bp_link = await resolve_link(link, True)
             end = time()
 
             if not is_excep_link(link):

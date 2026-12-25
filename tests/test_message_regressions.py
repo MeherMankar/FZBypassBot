@@ -171,7 +171,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(Config, "AUTO_BYPASS", True),
             patch(
-                "VexoraBypassBot.handlers.bypass.direct_link_checker",
+                "VexoraBypassBot.handlers.bypass.resolve_link",
                 new=AsyncMock(return_value="https://downloads.example/file"),
             ),
         ):
@@ -203,7 +203,7 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         )
 
         with patch(
-            "VexoraBypassBot.handlers.bypass.direct_link_checker",
+            "VexoraBypassBot.handlers.bypass.resolve_link",
             new=AsyncMock(return_value=link),
         ):
             await bypass_check(None, message)

@@ -56,7 +56,9 @@ Status codes
 401  invalid or missing API key
 403  API disabled (no keys configured)
 404  no search results found
+429  resolver queue is full; retry the request
 405  method not allowed
+503  API request capacity is full; retry after the supplied delay
 500  internal bypass/search error
 """
 from __future__ import annotations
@@ -66,6 +68,7 @@ import time
 import asyncio
 import concurrent.futures
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import BoundedSemaphore
 from typing import Any
 
 from VexoraBypassBot import Config, LOGGER, BOT_START
@@ -73,11 +76,18 @@ from VexoraBypassBot import Config, LOGGER, BOT_START
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
-def _json_response(handler: BaseHTTPRequestHandler, status: int, body: dict) -> None:
+def _json_response(
+    handler: BaseHTTPRequestHandler,
+    status: int,
+    body: dict,
+    headers: dict[str, str] | None = None,
+) -> None:
     data = json.dumps(body, ensure_ascii=False).encode()
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
     handler.send_header("Content-Length", str(len(data)))
+    for name, value in (headers or {}).items():
+        handler.send_header(name, value)
     handler.end_headers()
     handler.wfile.write(data)
 
@@ -106,11 +116,10 @@ def _check_key(handler: BaseHTTPRequestHandler, body: dict) -> bool:
 
 def _run_bypass(loop: asyncio.AbstractEventLoop, url: str) -> Any:
     """
-    Run direct_link_checker() on the bot's event loop from a sync context.
-    Returns the result or raises DDLException on failure.
+    Run one bounded resolver job on the bot's event loop from a sync context.
     """
-    from VexoraBypassBot.bypass.checker import direct_link_checker
-    future = asyncio.run_coroutine_threadsafe(direct_link_checker(url), loop)
+    from VexoraBypassBot.core.resolver_queue import resolve_link
+    future = asyncio.run_coroutine_threadsafe(resolve_link(url), loop)
     return future.result(timeout=120)
 
 
@@ -178,11 +187,11 @@ def _resolve_links(intermediate_urls: list[str], loop: asyncio.AbstractEventLoop
     final CDN/direct download URLs by running direct_link_checker() on each concurrently.
     Returns a flat list of resolved URL strings. Failed resolutions are silently skipped.
     """
-    from VexoraBypassBot.bypass.checker import direct_link_checker
+    from VexoraBypassBot.core.resolver_queue import resolve_link
 
     async def _resolve_all(urls: list[str]) -> list[Any]:
         from asyncio import gather
-        return await gather(*[direct_link_checker(u) for u in urls], return_exceptions=True)
+        return await gather(*[resolve_link(u) for u in urls], return_exceptions=True)
 
     if not intermediate_urls:
         return []
@@ -257,6 +266,39 @@ def _resolve_labelled_links(
             result[orig_idx] = {"url": resolved_url, "label": orig_item["label"]}
 
     return result
+
+
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """Keep API request threads bounded and return 503 when all are occupied."""
+
+    _request_slots = BoundedSemaphore(32)
+
+    def process_request(self, request, client_address) -> None:
+        if not self._request_slots.acquire(blocking=False):
+            try:
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Connection: close\r\n"
+                    b"Content-Length: 0\r\n"
+                    b"Retry-After: 5\r\n\r\n"
+                )
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._request_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_slots.release()
 
 
 # ── Request handler ────────────────────────────────────────────────────────────
@@ -344,6 +386,15 @@ class ApiHandler(BaseHTTPRequestHandler):
                 result = _run_bypass(loop, url)
                 _json_response(self, 200, {"ok": True, "result": _serialise(result)})
             except Exception as e:
+                from VexoraBypassBot.core.resolver_queue import ResolverQueueFull
+                if isinstance(e, ResolverQueueFull):
+                    _json_response(
+                        self,
+                        429,
+                        {"ok": False, "error": str(e)},
+                        headers={"Retry-After": "5"},
+                    )
+                    return
                 _json_response(self, 500, {"ok": False, "error": str(e)})
             return
 
@@ -357,11 +408,14 @@ class ApiHandler(BaseHTTPRequestHandler):
                 _json_response(self, 400, {"ok": False, "error": "Max 20 URLs per batch request"})
                 return
 
-            from VexoraBypassBot.bypass.checker import direct_link_checker
+            from VexoraBypassBot.core.resolver_queue import (
+                ResolverQueueFull,
+                resolve_link,
+            )
             from asyncio import gather
 
             async def _batch(url_list):
-                tasks = [direct_link_checker(u) for u in url_list]
+                tasks = [resolve_link(u) for u in url_list]
                 return await gather(*tasks, return_exceptions=True)
 
             future = asyncio.run_coroutine_threadsafe(_batch(urls), loop)
@@ -378,7 +432,15 @@ class ApiHandler(BaseHTTPRequestHandler):
                 else:
                     results.append({"url": url, "ok": True, "result": _serialise(outcome)})
 
-            _json_response(self, 200, {"ok": True, "results": results})
+            all_rejected = outcomes and all(
+                isinstance(outcome, ResolverQueueFull) for outcome in outcomes
+            )
+            _json_response(
+                self,
+                429 if all_rejected else 200,
+                {"ok": True, "results": results},
+                headers={"Retry-After": "5"} if all_rejected else None,
+            )
             return
 
         # ── POST /bypass-title ────────────────────────────────────────────────
@@ -394,7 +456,10 @@ class ApiHandler(BaseHTTPRequestHandler):
             year = str(body.get("year", "")).strip()
 
             from VexoraBypassBot.bypass.site_search import search_all_sites, _slugify, _candidate_slugs
-            from VexoraBypassBot.bypass.checker import direct_link_checker
+            from VexoraBypassBot.core.resolver_queue import (
+                ResolverQueueFull,
+                resolve_link,
+            )
 
             # Build candidate URLs across all primary domains
             slugs = _candidate_slugs(title, year)
@@ -413,7 +478,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             async def _try_all(urls):
                 from asyncio import gather
                 return await gather(
-                    *[direct_link_checker(u) for u in urls],
+                    *[resolve_link(u) for u in urls],
                     return_exceptions=True,
                 )
 
@@ -443,6 +508,16 @@ class ApiHandler(BaseHTTPRequestHandler):
                     })
 
             if not results:
+                if outcomes and all(
+                    isinstance(outcome, ResolverQueueFull) for outcome in outcomes
+                ):
+                    _json_response(
+                        self,
+                        429,
+                        {"ok": False, "error": "Resolver is busy; please retry shortly."},
+                        headers={"Retry-After": "5"},
+                    )
+                    return
                 _json_response(self, 404, {"ok": False, "error": "No sources found for this title"})
                 return
 
@@ -492,7 +567,10 @@ class ApiHandler(BaseHTTPRequestHandler):
             max_hits = min(int(body.get("max_hits", 20)), 30)
 
             from VexoraBypassBot.bypass.site_search import search_all_sites
-            from VexoraBypassBot.bypass.checker import direct_link_checker
+            from VexoraBypassBot.core.resolver_queue import (
+                ResolverQueueFull,
+                resolve_link,
+            )
 
             # Step 1: search all sites — same as the Telegram /search command
             search_future = asyncio.run_coroutine_threadsafe(
@@ -511,7 +589,7 @@ class ApiHandler(BaseHTTPRequestHandler):
 
             # Step 2: bypass each hit page concurrently to get DDL links
             async def _bypass_hit(page_url: str):
-                return await direct_link_checker(page_url)
+                return await resolve_link(page_url)
 
             async def _bypass_all(page_urls):
                 from asyncio import gather
@@ -557,7 +635,15 @@ class ApiHandler(BaseHTTPRequestHandler):
                         "raw": raw,
                     })
 
-            _json_response(self, 200, {"ok": True, "results": output})
+            all_rejected = bypass_results and all(
+                isinstance(result, ResolverQueueFull) for result in bypass_results
+            )
+            _json_response(
+                self,
+                429 if all_rejected else 200,
+                {"ok": True, "results": output},
+                headers={"Retry-After": "5"} if all_rejected else None,
+            )
             return
 
         self.send_response(404)
@@ -578,6 +664,6 @@ def serve_api(loop: asyncio.AbstractEventLoop, port: int = 8080) -> None:
     ApiHandler._loop = loop
     try:
         LOGGER.info(f"VexoraBypassBot API listening on port {port}")
-        ThreadingHTTPServer(("0.0.0.0", port), ApiHandler).serve_forever()
+        BoundedThreadingHTTPServer(("0.0.0.0", port), ApiHandler).serve_forever()
     except OSError as e:
         LOGGER.warning(f"API server could not bind to port {port}: {e}")
