@@ -29,12 +29,13 @@
 - **PEAK_API_KEY** — pure-HTTP Turnstile solving via Peak.fo for srnky.com / clksz.com / oii.la (proxy optional)
 - Keep-alive ping every 10 min (prevents Render free tier sleep)
 - SQLite session files are left intact for SQLite's own WAL recovery
+- **Movies4u / m4ulinks resolvers** — extracts quality/language download groups and supported DDL mirrors without following outbound links
 
 ---
 
 ## ***Supported Sites***
 
-> Status snapshot updated: **07-10-2026**. Dates below reflect the repository's existing reports; they are not a guarantee of current live availability.
+> Status snapshot updated: **25-12-2026**. Dates below reflect the repository's existing reports and fixture-verified resolver additions; they are not a guarantee of current live availability.
 
 > **Working** means a live check was reported successful on the date shown. **Broken** means a reproducible live failure is known. **Untested** means no recent live check is recorded. Offline fixture tests do not update live status.
 
@@ -129,6 +130,8 @@ Provider matching is suffix-agnostic for supported branded hostnames: changing a
 | `extralink.cc` | Working (`/download` session + `/wk` redirect) | 07-10-2026 |
 | `links.linkshub.fun` | Working (DriveHub/HubDrive mirror scraper) | 07-10-2026 |
 | `katlinks.in` | Working (WordPress mirror scraper) | 07-10-2026 |
+| `*.movies4u.*` | Fixture-tested (preserves quality/language groups; does not follow outbound links) | 25-12-2026 |
+| `m4ulinks.xyz` · `ddl.dudux.lol` | Fixture-tested (extracts supported DDL mirrors without following outbound links) | 25-12-2026 |
 | `hubcdn.club` · `hubcdn.wiki` | Working (encoded R2 redirect) | 07-10-2026 |
 | `vcloud.fit` · `vcloud.beer` | Working (double-encoded token/R2 mirror) | 07-10-2026 |
 | `azonahub.biz` (TOXcloud — `cloud.azonahub.biz` · `short.azonahub.biz`) | Working | 02-10-2026 |
@@ -330,14 +333,18 @@ Copy `sample_config.env` → `config.env` and fill in:
 | `WEBSHARE_API_KEY` / `WEBSHARE_API_KEYS` | ➖ | Webshare proxy API token(s) (supports multiple APIs) — [Setup ↗](#1-webshare-proxy-api-auto-fetch--multi-api-rotation) |
 | `PROXY_URL` | ➖ | Comma-separated residential proxies — [Setup ↗](#proxy-setup) |
 | `GDTOT_CRYPT` | ➖ | GdToT cookie |
+| `HUBDRIVE_CRYPT` | ➖ | HubDrive cookie |
 | `KATDRIVE_CRYPT` | ➖ | KatDrive cookie |
 | `DRIVEFIRE_CRYPT` | ➖ | DriveFire cookie |
 | `LARAVEL_SESSION` | ➖ | sharer.pw cookie |
 | `XSRF_TOKEN` | ➖ | sharer.pw cookie |
 | `DIRECT_INDEX` | ➖ | GDrive fast index URL |
+| `BYPASS_API_URL` | ➖ | Puppeteer/Chromium link-bypass API URL used for vplink resolution |
 | `PORT` | ➖ | Health server port, default `8080` |
 | `DATABASE_URL` / `NEON_DATABASE_URL` | ➖ | PostgreSQL connection URL (e.g. Neon); when set, use PostgreSQL instead of SQLite |
 | `VEXORABYPASSBOT_DB_PATH` | ➖ | SQLite database path; use a persistent volume path on ephemeral hosts |
+| `WEBSHARE_MODE` | ➖ | Webshare proxy mode: `direct` (default) or `backbone` |
+| `WEBSHARE_REFRESH_INTERVAL` | ➖ | Webshare proxy cache refresh interval in seconds, default `1800` |
 | `UPSTREAM_REPO` | ➖ | Fork URL for auto-update |
 | `UPSTREAM_BRANCH` | ➖ | Branch for auto-update, default `main` |
 | `GOFILE_WT_SALT` | ➖ | Override gofile.io websiteToken salt if rotated |

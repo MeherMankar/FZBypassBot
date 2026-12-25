@@ -58,6 +58,10 @@ an implemented resolver do not have placeholder modules.
 
 ## Scraper Sites
 
+**Movies4u download groups** (`*.movies4u.*`) — The scraper reads the page title and download-section headings, then groups labeled download or batch links under each quality/language heading. It excludes the source page host and branded Movies4u links, and returns outbound mirror URLs without following them.
+
+**m4ulinks / Dudux mirror extraction** (`m4ulinks.xyz`, `ddl.dudux.lol`) — The scraper collects external HTTP(S) links from the download page, filters the source and common social/tracking domains, deduplicates them, and returns them as labeled download links for the normal direct-link checker to resolve.
+
 **Linkshub mirrors** (`links.linkshub.fun/view/...`) — The scraper extracts DriveHub and HubDrive mirrors from a Linkshub view page.
 
 **KatLinks mirrors** (`katlinks.in/archives/...`) — The scraper extracts Send, GDFlix, FilePress/Filebee, Gkyfilehost, and related download mirrors from KatLinks WordPress posts.
