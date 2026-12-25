@@ -28,8 +28,8 @@ from .._ddl_runtime import (
     http,
 )
 
-# Mirror types supported by the API
-_MIRRORS = ["r2", "photos"]
+# Mirror types — photos (Google CDN) works reliably; r2 may be misconfigured on dudux's end
+_MIRRORS = ["photos", "r2"]
 
 
 async def dudux(url: str) -> str:
@@ -109,8 +109,8 @@ async def dudux(url: str) -> str:
     # ── Step 4: Format output ─────────────────────────────────────────────
     out = [f"<b>🎬 {filename[:120]}</b>", "", "<b>Download Links</b>"]
     label_map = {
-        "r2": "R2 Cloud",
         "photos": "Google CDN",
+        "r2": "R2 Cloud",
     }
     for mirror, link_url in links:
         label = label_map.get(mirror, mirror.title())
