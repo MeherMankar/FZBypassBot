@@ -92,3 +92,45 @@ async def movies4u(url: str) -> str:
         lines.extend(["", f"<b>{escape(group)}</b>"])
         lines.extend(links)
     return "\n".join(lines)
+
+
+async def movies4u_links(url: str) -> str:
+    """
+    Collect m4ulinks.xyz download links from a movies4u.garden post.
+    These links point to pages with hubcloud/gdflix direct download buttons.
+    """
+    try:
+        response = await cf.get(url)
+    except NetworkError as e:
+        raise DDLException(f"Movies4u: {type(e).__name__}") from e
+
+    if response.status_code != 200:
+        raise DDLException(f"Movies4u: HTTP {response.status_code}")
+
+    soup = BeautifulSoup(response.text, "html.parser")
+    title_tag = soup.title
+    title = title_tag.get_text(" ", strip=True).split(" - Movies4u")[0].strip() if title_tag else "Movies4u"
+
+    from html import escape as _escape
+    links: list[str] = []
+    seen: set[str] = set()
+
+    for a in soup.find_all("a", href=True):
+        href = str(a.get("href", "")).strip()
+        label = a.get_text(strip=True) or "Download"
+        # Collect m4ulinks.xyz AND any other DDL hub links
+        host = (urlparse(href).hostname or "").lower()
+        if href.startswith("http") and href not in seen and any(
+            x in host for x in ["m4ulinks", "hubcloud", "gdflix", "nexdrive",
+                                  "drivehub", "filepress", "filebee", "buzzheavier",
+                                  "vikingfile", "pixeldrain"]
+        ):
+            seen.add(href)
+            links.append(f'<a href="{_escape(href, quote=True)}">{_escape(label)}</a>')
+
+    if not links:
+        raise DDLException("Movies4u: no download links found on page")
+
+    lines = [f"<b>🎬 {_escape(title[:120])}</b>", "", "<b>Download Links</b>"]
+    lines.extend(links)
+    return "\n".join(lines)

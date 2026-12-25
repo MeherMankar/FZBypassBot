@@ -83,6 +83,7 @@ def is_excep_link(url):
             "movies4u",
             "m4ulinks",
             "tmbcloud",
+            "dudux",
             "m4ulinks",
             "dudux",
         )
@@ -430,13 +431,20 @@ async def direct_link_checker(link, onlylink=False):
         return await vegamoviez(link)
 
     elif _is_provider_url(link, "movies4u"):
-        return await movies4u(link)
+        # Try standard scraper first; fall back to m4ulinks extraction
+        try:
+            return await movies4u(link)
+        except Exception:
+            return await movies4u_links(link)
 
     elif _is_provider_url(link, "m4ulinks"):
         return await m4ulinks(link)
 
     elif _is_provider_url(link, "tmbcloud"):
         return await tmbcloud(link)
+
+    elif _is_provider_url(link, "dudux"):
+        return await dudux(link)
 
     elif _is_provider_url(link, "m4ulinks", "dudux"):
         return await m4ulinks(link)

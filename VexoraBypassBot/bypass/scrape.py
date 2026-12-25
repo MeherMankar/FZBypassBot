@@ -20,5 +20,6 @@ from .scrapers.hindianimeszone import hindianimeszone
 from .scrapers.hblinks import hblinks
 from .scrapers.tw4all_redirect import tw4all_redirect
 from .scrapers.vegamoviez import vegamoviez
-from .scrapers.movies4u import movies4u
+from .scrapers.movies4u import movies4u, movies4u_links
 from .scrapers.m4ulinks import m4ulinks
+from .scrapers.dudux import dudux
