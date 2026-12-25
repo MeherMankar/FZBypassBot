@@ -80,6 +80,11 @@ def is_excep_link(url):
             "just2earn",
             "vegamoviez",
             "filesdl",
+            "movies4u",
+            "m4ulinks",
+            "tmbcloud",
+            "m4ulinks",
+            "dudux",
         )
     )
 
@@ -423,6 +428,18 @@ async def direct_link_checker(link, onlylink=False):
 
     elif _is_provider_url(link, "vegamoviez"):
         return await vegamoviez(link)
+
+    elif _is_provider_url(link, "movies4u"):
+        return await movies4u(link)
+
+    elif _is_provider_url(link, "m4ulinks"):
+        return await m4ulinks(link)
+
+    elif _is_provider_url(link, "tmbcloud"):
+        return await tmbcloud(link)
+
+    elif _is_provider_url(link, "m4ulinks", "dudux"):
+        return await m4ulinks(link)
 
     elif _is_provider_url(link, "bollyflix"):
         return await bollyflix(link)

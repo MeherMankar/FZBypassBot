@@ -55,6 +55,7 @@ from .ddl_sites.nexdrive import nexdrive
 from .scrapers.eonmovies import eonmovies
 from .ddl_sites.toxcloud import toxcloud
 from .ddl_sites.filesdl import filesdl
+from .ddl_sites.tmbcloud import tmbcloud
 from .shorteners.tinyurl import tinyurl
 from .shorteners.adfly import adfly
 from .shorteners.adfocus import adfocus
