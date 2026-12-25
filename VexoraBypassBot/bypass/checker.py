@@ -339,8 +339,11 @@ async def direct_link_checker(link, onlylink=False):
     ):
         blink = await adfly(link)
     # ── WordPress SafeLink intermediates (linkshortx, xpshort, bindaaslinks) ─
-    elif _is_provider_url(link, "linkshortx", "hindisink"):
+    elif _is_provider_url(link, "linkshortx", "hindisink", "tnshort", "tnvalue"):
         blink = await wpsakinlink(link)
+    # ── mdiskshortner.link — CakePHP adLinkFly form ───────────────────────
+    elif _has_host_label(domain, "mdiskshortner"):
+        return await mdiskshortner(link)
     # ── indianshortner.in — JS redirect to fin.indianshortner.in ──────────
     elif _is_provider_url(link, "indianshortner"):
         blink = await indianshortner(link)

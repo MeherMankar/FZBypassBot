@@ -1,82 +1,93 @@
 """
 try2link.com bypass.
 
-The page serves a heavily obfuscated JS that calls:
-  atob('<base64_url>')
-to get the destination. We extract and decode the base64 string directly.
+Current format (Dec 2026): Heavy JS obfuscation with base64-encoded destination.
+The page contains a variable like:
+  var _0x1a2b = 'aHR0cHM6Ly9...';
+  ... atob(_0x1a2b) ...
+Where the base64 value decodes to the destination URL.
 
-Also handles the standard AdLinkFly /links/go flow for pages that still
-use the old go-link form.
+Uses curl_cffi Chrome136 impersonation to fetch the page (wreq/httpx
+get a different response that may not contain the base64 string).
 """
 from __future__ import annotations
+import asyncio
 import base64
-import re
+import re as _re_mod
 
-from .._ddl_runtime import (
-    BeautifulSoup,
-    DDLException,
-    NetworkError,
-    _SHORT_TIMEOUT,
-    _re,
-    asleep,
-    http,
-)
+from .._ddl_runtime import DDLException
 
 
-async def try2link(url: str) -> str:
-    """Bypass try2link.com via base64 atob() decode or go-link form."""
+def _run_sync(url: str) -> str:
+    from curl_cffi.requests import Session
+
     _UA = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
     )
-    try:
-        resp = await http.get(
-            url,
-            headers={"User-Agent": _UA, "Referer": "https://hightrip.net/"},
-            timeout=_SHORT_TIMEOUT,
-        )
-    except NetworkError as e:
-        raise DDLException(f"try2link: {type(e).__name__}") from e
 
-    html = resp.text or ""
+    c = Session()
+    r = c.get(
+        url,
+        impersonate="chrome136",
+        headers={"User-Agent": _UA, "Referer": "https://hightrip.net/"},
+        timeout=20,
+    )
+    html = r.text or ""
 
-    # Strategy 1: atob() base64 decode — new obfuscated JS format
-    # Pattern: var _0x1a2b='aHR0cHM6...' followed by atob usage
-    for m in _re.finditer(r"['\"]([A-Za-z0-9+/]{30,}={0,2})['\"]", html):
+    if r.status_code != 200:
+        raise DDLException(f"try2link: HTTP {r.status_code}")
+
+    # Find all quoted strings that look like base64 (≥ 30 chars)
+    # and try to decode them as UTF-8 URLs
+    for m in _re_mod.finditer(r"['\"]([A-Za-z0-9+/]{30,}={0,2})['\"]", html):
         b64 = m.group(1)
         try:
             decoded = base64.b64decode(b64).decode("utf-8", errors="strict")
-            if decoded.startswith("http") and " " not in decoded and len(decoded) > 10:
+            if decoded.startswith("http") and " " not in decoded and len(decoded) > 15:
                 return decoded.strip()
         except Exception:
             continue
 
-    # Strategy 2: standard go-link form (old try2link)
+    # Fallback: standard go-link form
+    from bs4 import BeautifulSoup
+    import json, time
     soup = BeautifulSoup(html, "html.parser")
     form = soup.find(id="go-link")
     if form:
-        inputs = form.find_all("input")
-        data = {inp.get("name"): inp.get("value", "") for inp in inputs if inp.get("name")}
+        inputs = {
+            inp.get("name"): inp.get("value", "")
+            for inp in form.find_all("input")
+            if inp.get("name")
+        }
+        cnt_m = _re_mod.search(r'"counter_value"\s*:\s*(\d+)', html)
+        time.sleep(min(int(cnt_m.group(1)) if cnt_m else 7, 10))
 
-        counter_m = _re.search(r'"counter_value"\s*:\s*(\d+)', html)
-        wait = min(int(counter_m.group(1)) if counter_m else 7, 10)
-        await asleep(wait)
-
-        r2 = await http.post(
+        r2 = c.post(
             "https://try2link.com/links/go",
-            data=data,
+            data=inputs,
+            impersonate="chrome136",
             headers={
                 "X-Requested-With": "XMLHttpRequest",
                 "Referer": url,
-                "User-Agent": _UA,
             },
-            timeout=_SHORT_TIMEOUT,
+            timeout=20,
         )
         try:
-            result = r2.json() if hasattr(r2, "json") else __import__("json").loads(r2.text)
+            result = r2.json()
             if result.get("url"):
                 return result["url"]
         except Exception:
             pass
 
-    raise DDLException(f"try2link: could not extract destination URL from page")
+    raise DDLException("try2link: could not extract destination URL from page")
+
+
+async def try2link(url: str) -> str:
+    """Bypass try2link.com via curl_cffi + base64 atob extraction."""
+    try:
+        return await asyncio.to_thread(_run_sync, url)
+    except DDLException:
+        raise
+    except Exception as e:
+        raise DDLException(f"try2link: {type(e).__name__} — {e}") from e
