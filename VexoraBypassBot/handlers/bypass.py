@@ -1,5 +1,5 @@
 from time import time
-from asyncio import create_task, gather, sleep as asleep, wait, wait_for
+from asyncio import create_task, gather, sleep as asleep, wait
 from urllib.parse import urlparse as _urlparse
 from wzgram.filters import user
 from wzgram.types import (
@@ -48,30 +48,30 @@ async def _resolve_link_chain(link: str) -> str | list | None:
 
 
 async def _resolve_link_with_timeout(link: str) -> str | list | None:
-    try:
-        return await wait_for(
-            _resolve_link_chain(link),
-            timeout=_LINK_RESOLUTION_TIMEOUT,
-        )
-    except TimeoutError as error:
+    task = create_task(_resolve_link_chain(link))
+    done, _ = await wait({task}, timeout=_LINK_RESOLUTION_TIMEOUT)
+    if task not in done:
+        task.add_done_callback(_observe_background_task)
+        task.cancel()
         raise TimeoutError(
             f"Resolution timed out after {_LINK_RESOLUTION_TIMEOUT} seconds."
-        ) from error
+        )
+    return await task
 
 
-def _observe_telegram_action(task) -> None:
+def _observe_background_task(task) -> None:
     if task.cancelled():
         return
     error = task.exception()
     if error is not None:
-        LOGGER.warning(f"Timed-out Telegram action ended with an error: {error}")
+        LOGGER.warning(f"Timed-out background task ended with an error: {error}")
 
 
 async def _run_telegram_action(action, *args, label: str, **kwargs):
     task = create_task(action(*args, **kwargs))
     done, _ = await wait({task}, timeout=_TELEGRAM_ACTION_TIMEOUT)
     if task not in done:
-        task.add_done_callback(_observe_telegram_action)
+        task.add_done_callback(_observe_background_task)
         task.cancel()
         LOGGER.warning(
             f"Telegram {label} timed out after {_TELEGRAM_ACTION_TIMEOUT}s"

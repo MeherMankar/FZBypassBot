@@ -211,9 +211,15 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
             reply=AsyncMock(return_value=wait_message),
             from_user=SimpleNamespace(mention="Contributor", id=7),
         )
+        release_resolver = Event()
+        cancellation_seen = Event()
 
         async def never_resolve(url: str):
-            await sleep(10)
+            try:
+                await release_resolver.wait()
+            except CancelledError:
+                cancellation_seen.set()
+                await release_resolver.wait()
 
         with (
             patch.object(Config, "AUTO_BYPASS", False),
@@ -231,6 +237,8 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         final_text = wait_message.edit.await_args.args[0]
         self.assertIn("Resolution timed out after 0.01 seconds.", final_text)
         self.assertNotIn("Processing your link", final_text)
+        release_resolver.set()
+        await wait_for(cancellation_seen.wait(), timeout=0.5)
 
     async def test_hung_progress_edit_does_not_block_resolver_timeout(self):
         link = "https://example.test/test-page"
