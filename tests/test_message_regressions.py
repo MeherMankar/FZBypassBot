@@ -1,7 +1,7 @@
 import os
 import unittest
 import threading
-from asyncio import FIRST_COMPLETED, create_task, sleep, wait
+from asyncio import FIRST_COMPLETED, create_task, sleep, wait, wait_for
 from asyncio import new_event_loop
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -223,6 +223,60 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         final_text = wait_message.edit.await_args.args[0]
         self.assertIn("Resolution timed out after 0.01 seconds.", final_text)
         self.assertNotIn("Processing your link", final_text)
+
+    async def test_hung_progress_edit_does_not_block_resolver_timeout(self):
+        link = "https://example.test/test-page"
+        text = f"/bypass {link}"
+        entity = SimpleNamespace(
+            type=MessageEntityType.URL,
+            offset=text.index(link),
+            length=len(link),
+        )
+
+        async def edit_message(content: str, **kwargs):
+            if "Still processing" in content:
+                await sleep(10)
+
+        wait_message = SimpleNamespace(
+            edit=AsyncMock(side_effect=edit_message),
+            delete=AsyncMock(),
+        )
+        message = SimpleNamespace(
+            reply_to_message=None,
+            text=text,
+            caption=None,
+            entities=[entity],
+            caption_entities=None,
+            reply=AsyncMock(return_value=wait_message),
+            from_user=SimpleNamespace(mention="Contributor", id=7),
+        )
+
+        async def never_resolve(url: str):
+            await sleep(10)
+
+        with (
+            patch.object(Config, "AUTO_BYPASS", False),
+            patch(
+                "VexoraBypassBot.handlers.bypass._LINK_RESOLUTION_TIMEOUT",
+                0.03,
+            ),
+            patch(
+                "VexoraBypassBot.handlers.bypass._PROGRESS_UPDATE_INTERVAL",
+                0.001,
+            ),
+            patch(
+                "VexoraBypassBot.handlers.bypass._PROGRESS_EDIT_TIMEOUT",
+                0.005,
+            ),
+            patch(
+                "VexoraBypassBot.handlers.bypass.resolve_link",
+                new=never_resolve,
+            ),
+        ):
+            await wait_for(bypass_check(None, message), timeout=0.5)
+
+        final_text = wait_message.edit.await_args.args[0]
+        self.assertIn("Resolution timed out after 0.03 seconds.", final_text)
 
     async def test_resolved_passthrough_link_is_on_own_line(self):
         link = "https://filebee.xyz/file/6ac6351169b577b115c59b38"

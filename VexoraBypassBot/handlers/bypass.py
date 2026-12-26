@@ -25,6 +25,7 @@ _SKIP_DOMAINS = (
 )
 _LINK_RESOLUTION_TIMEOUT = 180
 _PROGRESS_UPDATE_INTERVAL = 20
+_PROGRESS_EDIT_TIMEOUT = 10
 
 
 def extract_inline_link(query_text: str) -> str | None:
@@ -56,6 +57,24 @@ async def _resolve_link_with_timeout(link: str) -> str | list | None:
         raise TimeoutError(
             f"Resolution timed out after {_LINK_RESOLUTION_TIMEOUT} seconds."
         ) from error
+
+
+async def _edit_progress_status(wait_msg, elapsed: int) -> None:
+    try:
+        await wait_for(
+            wait_msg.edit(
+                f"⏳ <b>Still processing your link...</b> "
+                f"<i>{elapsed}s elapsed; each link is limited to "
+                f"{_LINK_RESOLUTION_TIMEOUT}s.</i>",
+                disable_web_page_preview=True,
+            ),
+            timeout=_PROGRESS_EDIT_TIMEOUT,
+        )
+    except TimeoutError:
+        LOGGER.warning(
+            f"Bypass progress message edit timed out after "
+            f"{_PROGRESS_EDIT_TIMEOUT}s"
+        )
 
 
 @Bypass.on_message(BypassFilter & (user(Config.OWNER_ID) | AuthChatsTopics))
@@ -101,12 +120,7 @@ async def bypass_check(client, message):
         )
         if pending_tasks:
             elapsed = int(time() - start)
-            await wait_msg.edit(
-                f"⏳ <b>Still processing your link...</b> "
-                f"<i>{elapsed}s elapsed; each link is limited to "
-                f"{_LINK_RESOLUTION_TIMEOUT}s.</i>",
-                disable_web_page_preview=True,
-            )
+            await _edit_progress_status(wait_msg, elapsed)
     completed_tasks = await gather(*atasks, return_exceptions=True)
 
     parse_data = []
