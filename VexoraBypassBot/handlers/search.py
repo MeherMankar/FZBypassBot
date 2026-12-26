@@ -26,7 +26,7 @@ from VexoraBypassBot.core.resolver_queue import resolve_link
 from VexoraBypassBot.core.exceptions import DDLException
 
 
-async def _resolve_links_in_text(text: str) -> str:
+async def _resolve_links_in_text(text: str, *, drop_unresolved: bool = False) -> str:
     """Resolve scraper links recursively and replace them with terminal URLs."""
     import re as _re
     from asyncio import gather
@@ -56,12 +56,7 @@ async def _resolve_links_in_text(text: str) -> str:
             resolved = list(dict.fromkeys(url for branch in branches for url in branch))
             if resolved:
                 return resolved
-            return [
-                item.strip()
-                for item in reversed(result)
-                if isinstance(item, str)
-                and item.strip().startswith(("http://", "https://"))
-            ][:1]
+            return []
 
         if isinstance(result, str):
             result = result.strip()
@@ -111,6 +106,8 @@ async def _resolve_links_in_text(text: str) -> str:
         original_url = match.group(2)
         resolved_urls = replacements.get(original_url)
         if not resolved_urls:
+            if drop_unresolved:
+                return "<i>Nested bypass did not produce a direct link.</i>"
             return match.group(0)
         prefix, suffix = match.group(1), match.group(3)
         return "".join(f"{prefix}{url}{suffix}" for url in resolved_urls)

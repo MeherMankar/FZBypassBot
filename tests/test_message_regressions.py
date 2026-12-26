@@ -735,6 +735,108 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
             [{"url": "https://cdn.example/720p.mp4", "label": "720p"}],
         )
 
+    def test_api_labelled_resolver_follows_m4ulinks_to_final_cdn(self):
+        from VexoraBypassBot.api import _resolve_labelled_links
+
+        loop = new_event_loop()
+        thread = threading.Thread(target=loop.run_forever, daemon=True)
+        thread.start()
+
+        async def fake_resolve(url: str, onlylink: bool = False):
+            if "m4ulinks.test" in url:
+                return '<a href="https://hubcloud.test/file/1">Open HubCloud</a>'
+            if "hubcloud.test" in url:
+                return "https://cdn.example/Season.720p.mkv"
+            raise AssertionError(f"Unexpected link passed to resolver: {url}")
+
+        try:
+            with patch(
+                "VexoraBypassBot.core.resolver_queue.resolve_link",
+                new=fake_resolve,
+            ):
+                resolved = _resolve_labelled_links(
+                    [{
+                        "url": "https://m4ulinks.test/number/123",
+                        "label": "Season 1 · 720p",
+                    }],
+                    loop,
+                )
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(timeout=5)
+            loop.close()
+
+        self.assertEqual(
+            resolved,
+            [{
+                "url": "https://cdn.example/Season.720p.mkv",
+                "label": "Season 1 · 720p",
+            }],
+        )
+
+    def test_api_labelled_resolver_drops_unresolved_intermediates(self):
+        from VexoraBypassBot.api import _resolve_labelled_links
+
+        loop = new_event_loop()
+        thread = threading.Thread(target=loop.run_forever, daemon=True)
+        thread.start()
+
+        async def fail_resolve(url: str, onlylink: bool = False):
+            raise RuntimeError("mirror unavailable")
+
+        try:
+            with patch(
+                "VexoraBypassBot.core.resolver_queue.resolve_link",
+                new=fail_resolve,
+            ):
+                resolved = _resolve_labelled_links(
+                    [{
+                        "url": "https://m4ulinks.test/number/123",
+                        "label": "Download Links",
+                    }],
+                    loop,
+                )
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(timeout=5)
+            loop.close()
+
+        self.assertEqual(resolved, [])
+
+    def test_api_single_bypass_replaces_m4ulinks_with_final_cdn(self):
+        from VexoraBypassBot.api import _resolve_scraper_output
+
+        loop = new_event_loop()
+        thread = threading.Thread(target=loop.run_forever, daemon=True)
+        thread.start()
+
+        async def fake_resolve(url: str, onlylink: bool = False):
+            if "m4ulinks.test" in url:
+                return '<a href="https://hubcloud.test/file/1">Open HubCloud</a>'
+            if "hubcloud.test" in url:
+                return "https://cdn.example/Movie.720p.mkv"
+            raise AssertionError(f"Unexpected link passed to resolver: {url}")
+
+        raw = (
+            "<b>🎬 Sample Movie</b>\n"
+            "<b>Download Links</b>\n"
+            '<a href="https://m4ulinks.test/number/123">Download Links</a>'
+        )
+        try:
+            with patch(
+                "VexoraBypassBot.core.resolver_queue.resolve_link",
+                new=fake_resolve,
+            ):
+                result = _resolve_scraper_output(raw, loop)
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(timeout=5)
+            loop.close()
+
+        self.assertIn("https://cdn.example/Movie.720p.mkv", result)
+        self.assertNotIn("m4ulinks.test", result)
+        self.assertNotIn("hubcloud.test", result)
+
     def test_api_resolver_error_is_structured(self):
         from VexoraBypassBot.api import _resolver_error
         from VexoraBypassBot.core.exceptions import ResolverStepError
@@ -779,6 +881,50 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("m4ulinks.test", result)
         self.assertNotIn("hubcloud.test", result)
         self.assertEqual(result.count("<a "), 2)
+
+    async def test_nested_bypass_handles_resolver_list_wrappers(self):
+        from VexoraBypassBot.handlers.search import _resolve_links_in_text
+
+        async def fake_resolve(url: str, onlylink: bool = False):
+            if "m4ulinks.test" in url:
+                return [
+                    url,
+                    '\n\n<b>Movie 720p</b><a href="https://hubcloud.test/file/1">Download</a>',
+                ]
+            if "hubcloud.test" in url:
+                return "https://cdn.example/Movie.720p.mkv"
+            raise AssertionError(f"Unexpected link passed to resolver: {url}")
+
+        with patch(
+            "VexoraBypassBot.handlers.search.resolve_link",
+            new=fake_resolve,
+        ):
+            result = await _resolve_links_in_text(
+                '<a href="https://m4ulinks.test/movie">Download Links</a>',
+                drop_unresolved=True,
+            )
+
+        self.assertIn("https://cdn.example/Movie.720p.mkv", result)
+        self.assertNotIn("m4ulinks.test", result)
+        self.assertNotIn("hubcloud.test", result)
+
+    async def test_nested_bypass_does_not_emit_intermediate_on_failure(self):
+        from VexoraBypassBot.handlers.search import _resolve_links_in_text
+
+        async def fail_resolve(url: str, onlylink: bool = False):
+            raise RuntimeError("mirror unavailable")
+
+        with patch(
+            "VexoraBypassBot.handlers.search.resolve_link",
+            new=fail_resolve,
+        ):
+            result = await _resolve_links_in_text(
+                '<a href="https://m4ulinks.test/movie">Download Links</a>',
+                drop_unresolved=True,
+            )
+
+        self.assertNotIn("m4ulinks.test", result)
+        self.assertIn("Nested bypass did not produce a direct link.", result)
 
     async def test_telegram_invites_are_not_counted_as_bypass_links(self):
         entity = SimpleNamespace(type=MessageEntityType.URL, offset=0, length=30)

@@ -72,15 +72,20 @@ async def bypass_check(client, message):
     parse_data = []
     pack_messages = []  # GDFlix pack items sent as separate messages
     for result, link in zip(completed_tasks, tlinks):
+        if (
+            not isinstance(result, Exception)
+            and isinstance(result, str)
+            and "<a" in result.lower()
+            and "href=" in result.lower()
+        ):
+            result = await _resolve_links_in_text(result, drop_unresolved=True)
+
         if result is None:
             no -= 1  # skipped silently by checker
             continue
         if isinstance(result, Exception):
             bp_link = f"\n┖ ⚠️ <b>Error:</b> {result}"
         elif is_excep_link(link):
-            # Resolve all nested hrefs in scraper HTML output (m4ulinks → hubcloud → CDN etc.)
-            if isinstance(result, str) and '<a href=' in result:
-                result = await _resolve_links_in_text(result)
             bp_link = result
         elif isinstance(result, list):
             # GDFlix pack — each item is a pre-formatted multi-line string

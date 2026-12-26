@@ -67,6 +67,7 @@ import json
 import time
 import asyncio
 import concurrent.futures
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import BoundedSemaphore
 from typing import Any
@@ -349,24 +350,48 @@ def _resolve_labelled_links(
     if not to_resolve:
         return result
 
-    resolved_count = 0
     for item in to_resolve:
         resolved_urls = _resolve_links([item["url"]], loop)
         if resolved_urls:
-            resolved_count += len(resolved_urls)
             for resolved_url in resolved_urls:
                 if resolved_url not in seen_urls:
                     seen_urls.add(resolved_url)
                     result.append({"url": resolved_url, "label": item["label"]})
 
-    # Keep unresolved intermediate URLs only as a fallback for the whole result.
-    if resolved_count == 0:
-        for item in to_resolve:
-            if item["url"] not in seen_urls:
-                seen_urls.add(item["url"])
-                result.append({"url": item["url"], "label": item["label"]})
-
     return result
+
+
+def _format_resolved_links(raw_html: str, links: list[dict]) -> str:
+    """Keep the scraper title and render only recursively resolved links."""
+    import re as _re
+    from html import escape as _escape
+
+    marker = _re.search(r"<b\b[^>]*>\s*download\s+links?\s*</b>", raw_html, _re.IGNORECASE)
+    first_anchor = _re.search(r"<a\b", raw_html, _re.IGNORECASE)
+    end = marker.start() if marker else first_anchor.start() if first_anchor else 0
+    header = raw_html[:end].strip()
+    output = [header] if header else []
+    if not links:
+        output.append("<i>No direct download links could be resolved.</i>")
+        return "\n\n".join(output)
+    output.append("<b>Resolved Direct Links</b>")
+    for item in links:
+        label = str(item.get("label") or "Direct download").strip()
+        url = str(item.get("url") or "")
+        output.append(
+            f'<b>{_escape(label)}</b>\n'
+            f'<a href="{_escape(url, quote=True)}">Download</a>'
+        )
+    return "\n\n".join(output)
+
+
+def _resolve_scraper_output(raw_html: str, loop: asyncio.AbstractEventLoop) -> str:
+    """Replace scraper-page anchors with recursively resolved direct links."""
+    if not re.search(r"<a\b[^>]*\bhref=", raw_html, re.IGNORECASE):
+        return raw_html
+    labelled = _extract_labelled_links(raw_html)
+    resolved = _resolve_labelled_links(labelled, loop) if labelled else []
+    return _format_resolved_links(raw_html, resolved)
 
 
 class BoundedThreadingHTTPServer(ThreadingHTTPServer):
@@ -485,7 +510,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return
             try:
                 result = _run_bypass(loop, url)
-                _json_response(self, 200, {"ok": True, "result": _serialise(result)})
+                serialised = _serialise(result)
+                serialised = _resolve_scraper_output(serialised, loop)
+                _json_response(self, 200, {"ok": True, "result": serialised})
             except Exception as e:
                 from VexoraBypassBot.core.resolver_queue import ResolverQueueFull
                 if isinstance(e, ResolverQueueFull):
