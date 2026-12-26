@@ -80,11 +80,12 @@ def is_excep_link(url):
             "just2earn",
             "vegamoviez",
             "filesdl",
-            "movies4u",
-            "m4ulinks",
-            "tmbcloud",
-            "dudux",
             "nexdrive",
+            "m4ulinks",   # single episode page — 6 mirrors, manageable
+            "dudux",      # single file — 2 mirrors, fast
+            "tmbcloud",   # single file — 2-3 mirrors, fast
+            # Note: movies4u is NOT here — it's a browse page with 12+ episode groups
+            # which would cause timeout. User gets formatted output and picks links manually.
         )
     )
 
