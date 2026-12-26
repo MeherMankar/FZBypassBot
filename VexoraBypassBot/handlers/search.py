@@ -30,8 +30,9 @@ async def _resolve_links_in_text(text: str, *, drop_unresolved: bool = False) ->
     """Resolve every embedded link recursively and replace it with terminal URLs."""
     from asyncio import gather
 
-    max_depth = 10
-    max_parallel = 8
+    max_depth = 3          # reduced from 10 — 3 levels is enough for m4ulinks→hubcloud→CDN
+    max_parallel = 6       # keep concurrent but cap total
+    max_total_links = 20   # stop resolving after this many unique links found
     anchor_pattern = re.compile(
         r'(<a\b[^>]*\bhref=["\'])(https?://[^"\']+)(["\'][^>]*>.*?</a>)',
         re.IGNORECASE | re.DOTALL,
@@ -59,22 +60,30 @@ async def _resolve_links_in_text(text: str, *, drop_unresolved: bool = False) ->
         urls: list[str], depth: int, seen: frozenset[str]
     ) -> list[str]:
         resolved: list[str] = []
-        for offset in range(0, len(urls), max_parallel):
+        # Cap total URLs processed at this level to avoid runaway expansion
+        capped = urls[:max_parallel * 2]
+        for offset in range(0, len(capped), max_parallel):
             outcomes = await gather(
                 *[
                     _resolve_url(url, depth, seen)
-                    for url in urls[offset : offset + max_parallel]
+                    for url in capped[offset : offset + max_parallel]
                 ]
             )
             resolved.extend(url for outcome in outcomes for url in outcome)
-        return list(dict.fromkeys(resolved))
+            if len(resolved) >= max_total_links:
+                break
+        return list(dict.fromkeys(resolved))[:max_total_links]
 
     async def _resolve_url(url: str, depth: int, seen: frozenset[str]) -> list[str]:
         if depth >= max_depth or url in seen:
             return []
         seen = seen | {url}
         try:
-            result = await resolve_link(url)
+            import asyncio as _asyncio
+            result = await _asyncio.wait_for(resolve_link(url), timeout=25.0)
+        except _asyncio.TimeoutError:
+            LOGGER.warning(f"[search] nested bypass timed out for {url}")
+            return []
         except Exception as error:
             LOGGER.warning(f"[search] nested bypass failed for {url}: {error}")
             return [] if is_excep_link(url) else [url]
@@ -101,6 +110,16 @@ async def _resolve_links_in_text(text: str, *, drop_unresolved: bool = False) ->
                     return [result]
                 return await _resolve_url(result, depth + 1, seen)
             if _embedded_urls(result):
+                # At depth > 0 (nested scraper), only resolve the first working link
+                # to avoid exponential blowup (e.g. m4ulinks page with 6 hubcloud links)
+                nested_urls = _embedded_urls(result)
+                if depth >= 1:
+                    # Try each nested URL and return the first success
+                    for nested_url in nested_urls[:4]:
+                        sub = await _resolve_url(nested_url, depth + 1, seen)
+                        if sub:
+                            return sub
+                    return []
                 return await _resolve_html(result, depth + 1, seen)
         return []
 
@@ -113,8 +132,9 @@ async def _resolve_links_in_text(text: str, *, drop_unresolved: bool = False) ->
         return text
 
     # Resolve each unique URL once, preserving the original order in the message.
+    # Cap at max_total_links to prevent runaway on pages with many links (e.g. movies4u)
     replacements: dict[str, list[str]] = {}
-    pending = list(dict.fromkeys(urls))
+    pending = list(dict.fromkeys(urls))[:max_total_links]
     for offset in range(0, len(pending), max_parallel):
         batch = pending[offset : offset + max_parallel]
         batch_outcomes = await gather(

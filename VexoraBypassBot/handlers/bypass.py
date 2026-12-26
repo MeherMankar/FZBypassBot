@@ -23,7 +23,7 @@ _SKIP_DOMAINS = (
     "is1-ssl.mzstatic.com", "m.media-amazon.com",
     "t.me", "telegram.me", "telegram.dog",
 )
-_LINK_RESOLUTION_TIMEOUT = 180
+_LINK_RESOLUTION_TIMEOUT = 120  # reduced from 180 — per-link timeout is 25s, max 20 links
 _PROGRESS_UPDATE_INTERVAL = 20
 _TELEGRAM_ACTION_TIMEOUT = 10
 
