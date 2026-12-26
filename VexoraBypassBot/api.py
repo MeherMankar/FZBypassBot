@@ -183,39 +183,88 @@ def _extract_labelled_links(raw_html: str) -> list[dict]:
 
 def _resolve_links(intermediate_urls: list[str], loop: asyncio.AbstractEventLoop) -> list[str]:
     """
-    Resolve a list of intermediate DDL hub URLs (nexdrive, hubcloud, etc.) to their
-    final CDN/direct download URLs by running direct_link_checker() on each concurrently.
-    Returns a flat list of resolved URL strings. Failed resolutions are silently skipped.
-    """
-    from VexoraBypassBot.core.resolver_queue import resolve_link
+    Resolve intermediate URLs, including nested scraper output, to final HTTP URLs.
 
-    async def _resolve_all(urls: list[str]) -> list[Any]:
-        from asyncio import gather
-        return await gather(*[resolve_link(u) for u in urls], return_exceptions=True)
+    Scrapers may return HTML containing another set of resolver URLs (for example
+    m4ulinks -> hubcloud -> CDN). This helper follows that chain recursively with
+    depth and link limits, while preserving de-duplication and cycle protection.
+    """
+    import re as _re
+    from VexoraBypassBot.core.resolver_queue import resolve_link
 
     if not intermediate_urls:
         return []
 
-    future = asyncio.run_coroutine_threadsafe(_resolve_all(intermediate_urls), loop)
+    async def _resolve_one(url: str, depth: int = 0, seen: set[str] | None = None) -> list[str]:
+        if depth >= 4:
+            return []
+        seen = set(seen or ())
+        if url in seen:
+            return []
+        seen.add(url)
+
+        try:
+            outcome = await resolve_link(url)
+        except Exception:
+            return []
+
+        if isinstance(outcome, list):
+            found: list[str] = []
+            for item in outcome:
+                if isinstance(item, str):
+                    item = item.strip()
+                    if item.startswith(("http://", "https://")):
+                        found.extend(await _resolve_one(item, depth + 1, seen))
+                    elif item.startswith("<"):
+                        found.extend(await _resolve_html(item, depth + 1, seen))
+            return list(dict.fromkeys(found))
+
+        if isinstance(outcome, str):
+            text = outcome.strip()
+            if text.startswith(("http://", "https://")):
+                return [text]
+            if text.startswith("<") or _re.search(r'href="https?://', text):
+                return await _resolve_html(text, depth + 1, seen)
+
+        return []
+
+    async def _resolve_html(html: str, depth: int, seen: set[str]) -> list[str]:
+        hrefs = list(dict.fromkeys(_re.findall(r'href="(https?://[^"]+)"', html)))
+        if not hrefs:
+            hrefs = list(dict.fromkeys(_re.findall(r"https?://[^\s\"<>]+", html)))
+        hrefs = hrefs[:20]
+        if not hrefs:
+            return []
+
+        from asyncio import gather
+        outcomes = await gather(
+            *[_resolve_one(href, depth, seen.copy()) for href in hrefs],
+            return_exceptions=True,
+        )
+        found: list[str] = []
+        for outcome in outcomes:
+            if isinstance(outcome, list):
+                found.extend(outcome)
+        return list(dict.fromkeys(found))
+
+    async def _resolve_all(urls: list[str]) -> list[str]:
+        from asyncio import gather
+        outcomes = await gather(
+            *[_resolve_one(url) for url in urls],
+            return_exceptions=True,
+        )
+        found: list[str] = []
+        for outcome in outcomes:
+            if isinstance(outcome, list):
+                found.extend(outcome)
+        return list(dict.fromkeys(found))
+
+    future = asyncio.run_coroutine_threadsafe(_resolve_all(intermediate_urls[:20]), loop)
     try:
         outcomes = future.result(timeout=90)
     except Exception:
         return []
-
-    final: list[str] = []
-    for outcome in outcomes:
-        if isinstance(outcome, Exception):
-            continue
-        if isinstance(outcome, list):
-            for item in outcome:
-                s = str(item).strip()
-                if s.startswith("http"):
-                    final.append(s)
-        else:
-            s = str(outcome).strip()
-            if s.startswith("http"):
-                final.append(s)
-    return final
+    return outcomes
 
 
 def _resolve_labelled_links(
@@ -249,21 +298,39 @@ def _resolve_labelled_links(
         except Exception:
             return False
 
-    to_resolve = [(i, item) for i, item in enumerate(labelled) if not _is_already_direct(item["url"])]
-    keep_as_is = [(i, item) for i, item in enumerate(labelled) if _is_already_direct(item["url"])]
+    result: list[dict] = []
+    seen_urls: set[str] = set()
+    to_resolve: list[dict] = []
+
+    for item in labelled:
+        url = item["url"]
+        if _is_already_direct(url):
+            if url not in seen_urls:
+                seen_urls.add(url)
+                result.append({"url": url, "label": item["label"]})
+        else:
+            to_resolve.append(item)
 
     if not to_resolve:
-        return labelled
+        return result
 
-    urls_to_resolve = [item["url"] for _, item in to_resolve]
-    resolved_urls = _resolve_links(urls_to_resolve, loop)
+    resolved_urls = _resolve_links(
+        [item["url"] for item in to_resolve],
+        loop,
+    )
 
-    result: list[dict] = list(labelled)  # copy
+    for resolved_url in resolved_urls:
+        if resolved_url not in seen_urls:
+            seen_urls.add(resolved_url)
+            label = to_resolve[0]["label"] if len(to_resolve) == 1 else ""
+            result.append({"url": resolved_url, "label": label})
 
-    # Replace intermediate URLs with their resolved CDN URLs
-    for (orig_idx, orig_item), resolved_url in zip(to_resolve, resolved_urls):
-        if resolved_url and resolved_url != orig_item["url"]:
-            result[orig_idx] = {"url": resolved_url, "label": orig_item["label"]}
+    # Keep unresolved intermediate URLs only as a fallback if no nested result was found.
+    if not resolved_urls:
+        for item in to_resolve:
+            if item["url"] not in seen_urls:
+                seen_urls.add(item["url"])
+                result.append({"url": item["url"], "label": item["label"]})
 
     return result
 
@@ -495,15 +562,16 @@ class ApiHandler(BaseHTTPRequestHandler):
                     continue  # skip failures silently
                 raw = _serialise(outcome)
                 labelled = _extract_labelled_links(raw)
-                if labelled:
+                resolved = _resolve_labelled_links(labelled, loop) if labelled else []
+                if resolved:
                     site = url.split("/")[2].split(".")[0]
                     results.append({
                         "site": site, "page_url": url, "title": title,
                         "clean_title": _clean_site_title(title),
                         "year": year,
                         "ok": True,
-                        "links": [item["url"] for item in labelled],
-                        "link_labels": labelled,
+                        "links": [item["url"] for item in resolved],
+                        "link_labels": resolved,
                         "raw": raw,
                     })
 

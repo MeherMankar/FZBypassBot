@@ -1,6 +1,8 @@
 import os
 import unittest
+import threading
 from asyncio import FIRST_COMPLETED, create_task, sleep, wait
+from asyncio import new_event_loop
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -671,6 +673,36 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(is_excep_link("https://new1.hdstream4u.test/file/id"))
         self.assertTrue(is_share_link("https://mirror.gdflix.example/file/id"))
         self.assertFalse(is_excep_link("https://fakehdhub4u.example/movie"))
+
+    def test_api_nested_resolver_follows_scraper_to_cdn(self):
+        from VexoraBypassBot.api import _resolve_links
+
+        loop = new_event_loop()
+        thread = threading.Thread(target=loop.run_forever, daemon=True)
+        thread.start()
+
+        async def fake_resolve(url: str, onlylink: bool = False):
+            if "m4ulinks" in url:
+                return '<a href="https://hubcloud.test/file/1">Download</a>'
+            if "hubcloud.test" in url:
+                return "https://cdn.example/file.mp4"
+            return url
+
+        try:
+            with patch(
+                "VexoraBypassBot.core.resolver_queue.resolve_link",
+                new=fake_resolve,
+            ):
+                resolved = _resolve_links(
+                    ["https://m4ulinks.test/movie/example"],
+                    loop,
+                )
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(timeout=5)
+            loop.close()
+
+        self.assertEqual(resolved, ["https://cdn.example/file.mp4"])
 
     async def test_telegram_invites_are_not_counted_as_bypass_links(self):
         entity = SimpleNamespace(type=MessageEntityType.URL, offset=0, length=30)
