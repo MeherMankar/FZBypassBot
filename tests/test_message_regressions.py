@@ -751,6 +751,35 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failed["resolver"], "HubCloud")
         self.assertEqual(failed["step"], "fetch")
 
+    async def test_search_resolves_multiple_nested_scraper_levels(self):
+        from VexoraBypassBot.handlers.search import _resolve_links_in_text
+
+        async def fake_resolve(url: str, onlylink: bool = False):
+            if "m4ulinks.test" in url:
+                return '<a href="https://hubcloud.test/file/1">Open HubCloud</a>'
+            if "hubcloud.test" in url:
+                return (
+                    '<a href="https://cdn.example/480.mp4">480p</a>'
+                    '<a href="https://cdn.example/720.mp4">720p</a>'
+                )
+            return url
+
+        text = (
+            '<b>Hindi 480p</b>'
+            '<a href="https://m4ulinks.test/movie">Download</a>'
+        )
+        with patch(
+            "VexoraBypassBot.handlers.search.resolve_link",
+            new=fake_resolve,
+        ):
+            result = await _resolve_links_in_text(text)
+
+        self.assertIn('href="https://cdn.example/480.mp4"', result)
+        self.assertIn('href="https://cdn.example/720.mp4"', result)
+        self.assertNotIn("m4ulinks.test", result)
+        self.assertNotIn("hubcloud.test", result)
+        self.assertEqual(result.count("<a "), 2)
+
     async def test_telegram_invites_are_not_counted_as_bypass_links(self):
         entity = SimpleNamespace(type=MessageEntityType.URL, offset=0, length=30)
         message = SimpleNamespace(

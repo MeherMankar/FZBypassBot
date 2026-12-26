@@ -5,6 +5,7 @@ CONFIRMED search APIs/URLs (tested live):
   vegamoviez : https://vegamoviez.im/ts-search.php?q=<query>&page=1 (Typesense JSON)
   extraflix  : https://e15.extraflix.mobi/api/search.php?q=<query>&page=1 (Typesense JSON)
   filmyfly   : https://webfind.filmyflydla.space/search?q=<query>&page=1&per_page=20 (JSON)
+  movies4u   : https://movies4u.garden/?s=<query> (WordPress search form)
   hdhub4u    : https://new18.hdhub4u.cl/wp-json/wp/v2/posts?
   hdwebmovies: https://hdwebmovies.live/?s=<query>
   4khdhub    : https://4khdhub.one/?s=<query>
@@ -603,6 +604,53 @@ async def search_bollyflix(title: str, year: str = "") -> list[SearchHit]:
     return []
 
 
+async def search_movies4u(title: str, year: str = "") -> list[SearchHit]:
+    """Movies4u's WordPress search form, accepting its rotating subdomains."""
+    from VexoraBypassBot import LOGGER
+
+    q = quote_plus(title)
+    for domain in ("movies4u.garden", "new12.movies4u.garden", "www.movies4u.garden"):
+        url = f"https://{domain}/?s={q}"
+        try:
+            response = await cf.get(url, timeout=12)
+        except NetworkError as exc:
+            LOGGER.warning(f"[site_search] movies4u network error: {exc}")
+            continue
+        except Exception as exc:
+            LOGGER.warning(f"[site_search] movies4u error: {exc}")
+            continue
+
+        if response.status_code not in (200, 203):
+            continue
+        final_url = str(getattr(response, "url", "") or url)
+        final_host = (urlparse(final_url).hostname or "").lower()
+        if not (
+            final_host == "movies4u.garden"
+            or final_host.endswith(".movies4u.garden")
+        ):
+            LOGGER.warning("[site_search] movies4u search redirected outside its domain")
+            continue
+
+        hits = _extract_links(
+            response.text or "",
+            final_host,
+            title,
+            year,
+        )
+        if hits:
+            return [
+                SearchHit(
+                    url=hit.url,
+                    title=hit.title,
+                    site="movies4u",
+                    year=hit.year,
+                    clean_title=_clean_site_title(hit.title),
+                )
+                for hit in hits
+            ]
+    return []
+
+
 # ── Slug probing fallback ─────────────────────────────────────────────────────
 
 async def _probe_slug(base_url: str, slug: str, site_label: str, title: str, year: str) -> SearchHit | None:
@@ -653,6 +701,7 @@ _SEARCH_SITES = [
     search_fourkhdhub,
     search_hdwebmovies,
     search_bollyflix,
+    search_movies4u,
 ]
 
 

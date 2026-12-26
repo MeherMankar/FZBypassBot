@@ -58,7 +58,7 @@ an implemented resolver do not have placeholder modules.
 
 ## Scraper Sites
 
-**Movies4u download groups** (`*.movies4u.*`) — The scraper reads the page title and download-section headings, then groups labeled download or batch links under each quality/language heading. It excludes the source page host and branded Movies4u links, and returns outbound mirror URLs without following them.
+**Movies4u search and download groups** (`*.movies4u.*`) — Search uses the site's WordPress `?s=` form and accepts rotating Movies4u subdomains. The scraper reads the page title and download-section headings, then groups labeled download or batch links under each quality/language heading. It excludes the source page host and branded Movies4u links; `/search`, `/search-and-bypass`, and `/bypass-title` can then resolve nested mirrors through the bounded resolver loop.
 
 **m4ulinks / Dudux mirror extraction** (`m4ulinks.xyz`, `ddl.dudux.lol`) — The scraper collects external HTTP(S) links from the download page, filters the source and common social/tracking domains, deduplicates them, and returns them as labeled download links for the normal direct-link checker to resolve.
 

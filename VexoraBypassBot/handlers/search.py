@@ -27,55 +27,95 @@ from VexoraBypassBot.core.exceptions import DDLException
 
 
 async def _resolve_links_in_text(text: str) -> str:
-    """Replace intermediate shortener/DDL hrefs with final resolved URLs.
-    
-    Handles nested scraper chains: if a href resolves to more HTML output
-    (e.g. m4ulinks → hubcloud hrefs), recursively extracts and resolves those too.
-    """
+    """Resolve scraper links recursively and replace them with terminal URLs."""
     import re as _re
-    hrefs = list(dict.fromkeys(_re.findall(r'href="(https?://[^"]+)"', text)))
+    from asyncio import gather
+
+    max_depth = 4
+    max_links = 20
+
+    async def _resolve_url(url: str, depth: int, seen: frozenset[str]) -> list[str]:
+        if depth >= max_depth or url in seen:
+            return []
+        seen = seen | {url}
+        try:
+            result = await resolve_link(url)
+        except Exception:
+            return []
+
+        if isinstance(result, list):
+            branches: list[list[str]] = []
+            for item in result:
+                if not isinstance(item, str):
+                    continue
+                item = item.strip()
+                if item.startswith(("http://", "https://")):
+                    branches.append(await _resolve_url(item, depth + 1, seen))
+                elif item.startswith("<"):
+                    branches.append(await _resolve_html(item, depth + 1, seen))
+            resolved = list(dict.fromkeys(url for branch in branches for url in branch))
+            if resolved:
+                return resolved
+            return [
+                item.strip()
+                for item in reversed(result)
+                if isinstance(item, str)
+                and item.strip().startswith(("http://", "https://"))
+            ][:1]
+
+        if isinstance(result, str):
+            result = result.strip()
+            if result.startswith(("http://", "https://")):
+                return [result]
+            if result.startswith("<") or _re.search(r'href=["\']https?://', result):
+                return await _resolve_html(result, depth + 1, seen)
+        return []
+
+    async def _resolve_html(html: str, depth: int, seen: frozenset[str]) -> list[str]:
+        hrefs = list(dict.fromkeys(
+            _re.findall(r'href=["\'](https?://[^"\']+)["\']', html)
+        ))[:max_links]
+        if not hrefs:
+            return []
+        outcomes = await gather(
+            *[_resolve_url(href, depth, seen) for href in hrefs],
+            return_exceptions=True,
+        )
+        return list(dict.fromkeys(
+            url
+            for outcome in outcomes
+            if isinstance(outcome, list)
+            for url in outcome
+        ))
+
+    href_pattern = _re.compile(
+        r'(<a\b[^>]*\bhref=["\'])(https?://[^"\']+)(["\'][^>]*>.*?</a>)',
+        _re.IGNORECASE | _re.DOTALL,
+    )
+    hrefs = list(dict.fromkeys(match.group(2) for match in href_pattern.finditer(text)))[
+        :max_links
+    ]
     if not hrefs:
         return text
 
-    async def _try(url: str):
-        try:
-            r = await resolve_link(url)
-            if isinstance(r, str):
-                if r.startswith("<"):
-                    # r is HTML from a nested scraper — extract hrefs and resolve them
-                    nested_hrefs = list(dict.fromkeys(_re.findall(r'href="(https?://[^"]+)"', r)))
-                    if nested_hrefs:
-                        # Try to resolve each nested href
-                        for nested_url in nested_hrefs[:5]:  # limit to 5
-                            try:
-                                nested_r = await resolve_link(nested_url)
-                                if isinstance(nested_r, str) and not nested_r.startswith("<"):
-                                    return url, nested_r  # return first successful CDN link
-                                if isinstance(nested_r, list):
-                                    for item in nested_r:
-                                        if isinstance(item, str) and item.startswith("http"):
-                                            return url, item
-                            except Exception:
-                                continue
-                    # If no nested hrefs resolved, return the HTML as-is (not useful for replacement)
-                    return url, None
-                return url, r  # plain URL — use it
-            if isinstance(r, list):
-                # direct_link_checker returned a list of links — take the last CDN one
-                for item in reversed(r):
-                    if isinstance(item, str) and item.startswith("http"):
-                        return url, item
-        except Exception:
-            pass
-        return url, None
+    outcomes = await gather(
+        *[_resolve_url(href, 0, frozenset()) for href in hrefs],
+        return_exceptions=True,
+    )
+    replacements: dict[str, list[str]] = {}
+    for href, outcome in zip(hrefs, outcomes):
+        if isinstance(outcome, list) and outcome:
+            replacements[href] = outcome
 
-    from asyncio import gather
-    outcomes = await gather(*[_try(h) for h in hrefs])
-    for orig, resolved in sorted(outcomes, key=lambda x: -len(x[0])):
-        if resolved and orig != resolved:
-            text = text.replace(f'href="{orig}"', f'href="{resolved}"')
-            text = text.replace(f'>{orig}<', f'>{resolved}<')
-    return text
+    def replace_anchor(match: re.Match[str]) -> str:
+        original_url = match.group(2)
+        resolved_urls = replacements.get(original_url)
+        if not resolved_urls:
+            return match.group(0)
+        prefix, suffix = match.group(1), match.group(3)
+        return "".join(f"{prefix}{url}{suffix}" for url in resolved_urls)
+
+    return href_pattern.sub(replace_anchor, text)
 
 
 def _split_title_year(text: str) -> tuple[str, str]:

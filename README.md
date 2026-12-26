@@ -130,7 +130,7 @@ Provider matching is suffix-agnostic for supported branded hostnames: changing a
 | `extralink.cc` | Working (`/download` session + `/wk` redirect) | 07-10-2026 |
 | `links.linkshub.fun` | Working (DriveHub/HubDrive mirror scraper) | 07-10-2026 |
 | `katlinks.in` | Working (WordPress mirror scraper) | 07-10-2026 |
-| `*.movies4u.*` | Fixture-tested (preserves quality/language groups; does not follow outbound links) | 25-12-2026 |
+| `*.movies4u.*` | Search form + fixture-tested resolver (preserves quality/language groups; nested bypass supported) | 25-12-2026 |
 | `m4ulinks.xyz` · `ddl.dudux.lol` | Fixture-tested (extracts supported DDL mirrors without following outbound links) | 25-12-2026 |
 | `hubcdn.club` · `hubcdn.wiki` | Working (encoded R2 redirect) | 07-10-2026 |
 | `vcloud.fit` · `vcloud.beer` | Working (double-encoded token/R2 mirror) | 07-10-2026 |
