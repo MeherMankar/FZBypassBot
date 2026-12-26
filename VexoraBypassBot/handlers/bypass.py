@@ -25,7 +25,7 @@ _SKIP_DOMAINS = (
 )
 _LINK_RESOLUTION_TIMEOUT = 180
 _PROGRESS_UPDATE_INTERVAL = 20
-_PROGRESS_EDIT_TIMEOUT = 10
+_TELEGRAM_ACTION_TIMEOUT = 10
 
 
 def extract_inline_link(query_text: str) -> str | None:
@@ -59,22 +59,36 @@ async def _resolve_link_with_timeout(link: str) -> str | list | None:
         ) from error
 
 
-async def _edit_progress_status(wait_msg, elapsed: int) -> None:
-    try:
-        await wait_for(
-            wait_msg.edit(
-                f"⏳ <b>Still processing your link...</b> "
-                f"<i>{elapsed}s elapsed; each link is limited to "
-                f"{_LINK_RESOLUTION_TIMEOUT}s.</i>",
-                disable_web_page_preview=True,
-            ),
-            timeout=_PROGRESS_EDIT_TIMEOUT,
-        )
-    except TimeoutError:
+def _observe_telegram_action(task) -> None:
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        LOGGER.warning(f"Timed-out Telegram action ended with an error: {error}")
+
+
+async def _run_telegram_action(action, *args, label: str, **kwargs):
+    task = create_task(action(*args, **kwargs))
+    done, _ = await wait({task}, timeout=_TELEGRAM_ACTION_TIMEOUT)
+    if task not in done:
+        task.add_done_callback(_observe_telegram_action)
+        task.cancel()
         LOGGER.warning(
-            f"Bypass progress message edit timed out after "
-            f"{_PROGRESS_EDIT_TIMEOUT}s"
+            f"Telegram {label} timed out after {_TELEGRAM_ACTION_TIMEOUT}s"
         )
+        return False, None
+    return True, await task
+
+
+async def _edit_progress_status(wait_msg, elapsed: int) -> None:
+    await _run_telegram_action(
+        wait_msg.edit,
+        f"⏳ <b>Still processing your link...</b> "
+        f"<i>{elapsed}s elapsed; each link is limited to "
+        f"{_LINK_RESOLUTION_TIMEOUT}s.</i>",
+        label="progress edit",
+        disable_web_page_preview=True,
+    )
 
 
 @Bypass.on_message(BypassFilter & (user(Config.OWNER_ID) | AuthChatsTopics))
@@ -170,16 +184,45 @@ async def bypass_check(client, message):
     for tg_data in parse_data:
         tg_txt += tg_data
         if len(tg_txt) > 4000:
-            await wait_msg.edit(tg_txt, disable_web_page_preview=True)
-            wait_msg = await message.reply(
+            edited, _ = await _run_telegram_action(
+                wait_msg.edit,
+                tg_txt,
+                label="result edit",
+                disable_web_page_preview=True,
+            )
+            if not edited:
+                await _run_telegram_action(
+                    message.reply,
+                    tg_txt,
+                    label="fallback result reply",
+                    disable_web_page_preview=True,
+                )
+            sent, next_wait_msg = await _run_telegram_action(
+                message.reply,
                 "📦 <b>Sending remaining results...</b>",
+                label="continuation status reply",
                 reply_to_message_id=wait_msg.id,
             )
+            if not sent or next_wait_msg is None:
+                return
+            wait_msg = next_wait_msg
             tg_txt = ""
             await asleep(2.5)
 
     if parse_data:
-        await wait_msg.edit(tg_txt, disable_web_page_preview=True)
+        edited, _ = await _run_telegram_action(
+            wait_msg.edit,
+            tg_txt,
+            label="final result edit",
+            disable_web_page_preview=True,
+        )
+        if not edited:
+            await _run_telegram_action(
+                message.reply,
+                tg_txt,
+                label="fallback final result reply",
+                disable_web_page_preview=True,
+            )
     else:
         await wait_msg.delete()
 
