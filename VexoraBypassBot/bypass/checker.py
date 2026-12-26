@@ -84,8 +84,7 @@ def is_excep_link(url):
             "m4ulinks",
             "tmbcloud",
             "dudux",
-            "m4ulinks",
-            "dudux",
+            "nexdrive",
         )
     )
 
