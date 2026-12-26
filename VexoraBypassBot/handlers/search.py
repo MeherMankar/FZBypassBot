@@ -27,7 +27,11 @@ from VexoraBypassBot.core.exceptions import DDLException
 
 
 async def _resolve_links_in_text(text: str) -> str:
-    """Replace intermediate shortener/DDL hrefs with final resolved URLs."""
+    """Replace intermediate shortener/DDL hrefs with final resolved URLs.
+    
+    Handles nested scraper chains: if a href resolves to more HTML output
+    (e.g. m4ulinks → hubcloud hrefs), recursively extracts and resolves those too.
+    """
     import re as _re
     hrefs = list(dict.fromkeys(_re.findall(r'href="(https?://[^"]+)"', text)))
     if not hrefs:
@@ -36,8 +40,31 @@ async def _resolve_links_in_text(text: str) -> str:
     async def _try(url: str):
         try:
             r = await resolve_link(url)
-            if isinstance(r, str) and not r.startswith("<"):
-                return url, r
+            if isinstance(r, str):
+                if r.startswith("<"):
+                    # r is HTML from a nested scraper — extract hrefs and resolve them
+                    nested_hrefs = list(dict.fromkeys(_re.findall(r'href="(https?://[^"]+)"', r)))
+                    if nested_hrefs:
+                        # Try to resolve each nested href
+                        for nested_url in nested_hrefs[:5]:  # limit to 5
+                            try:
+                                nested_r = await resolve_link(nested_url)
+                                if isinstance(nested_r, str) and not nested_r.startswith("<"):
+                                    return url, nested_r  # return first successful CDN link
+                                if isinstance(nested_r, list):
+                                    for item in nested_r:
+                                        if isinstance(item, str) and item.startswith("http"):
+                                            return url, item
+                            except Exception:
+                                continue
+                    # If no nested hrefs resolved, return the HTML as-is (not useful for replacement)
+                    return url, None
+                return url, r  # plain URL — use it
+            if isinstance(r, list):
+                # direct_link_checker returned a list of links — take the last CDN one
+                for item in reversed(r):
+                    if isinstance(item, str) and item.startswith("http"):
+                        return url, item
         except Exception:
             pass
         return url, None

@@ -14,6 +14,7 @@ from wzgram.errors import QueryIdInvalid
 from VexoraBypassBot import Config, Bypass, LOGGER
 from VexoraBypassBot.bypass.checker import is_excep_link
 from VexoraBypassBot.core.resolver_queue import resolve_link
+from VexoraBypassBot.handlers.search import _resolve_links_in_text
 from VexoraBypassBot.core.bot_utils import AuthChatsTopics, AuthChannels, convert_time, BypassFilter
 
 # Image/poster CDN domains that appear as decorative TEXT_LINK entities — skip silently
@@ -77,6 +78,9 @@ async def bypass_check(client, message):
         if isinstance(result, Exception):
             bp_link = f"\n┖ ⚠️ <b>Error:</b> {result}"
         elif is_excep_link(link):
+            # Resolve all nested hrefs in scraper HTML output (m4ulinks → hubcloud → CDN etc.)
+            if isinstance(result, str) and '<a href=' in result:
+                result = await _resolve_links_in_text(result)
             bp_link = result
         elif isinstance(result, list):
             # GDFlix pack — each item is a pre-formatted multi-line string
