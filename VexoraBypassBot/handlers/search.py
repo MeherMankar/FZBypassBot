@@ -27,12 +27,47 @@ from VexoraBypassBot.core.exceptions import DDLException
 
 
 async def _resolve_links_in_text(text: str, *, drop_unresolved: bool = False) -> str:
-    """Resolve scraper links recursively and replace them with terminal URLs."""
-    import re as _re
+    """Resolve every embedded link recursively and replace it with terminal URLs."""
     from asyncio import gather
 
-    max_depth = 4
-    max_links = 20
+    max_depth = 10
+    max_parallel = 8
+    anchor_pattern = re.compile(
+        r'(<a\b[^>]*\bhref=["\'])(https?://[^"\']+)(["\'][^>]*>.*?</a>)',
+        re.IGNORECASE | re.DOTALL,
+    )
+    url_pattern = re.compile(r'https?://[^\s<>"\']+', re.IGNORECASE)
+
+    def _trim_url_token(token: str) -> tuple[str, str]:
+        url = token
+        while url and url[-1] in ".,;:!?)]}":
+            url = url[:-1]
+        return url, token[len(url):]
+
+    def _embedded_urls(source: str) -> list[str]:
+        anchors = list(anchor_pattern.finditer(source))
+        found = [match.group(2) for match in anchors]
+        for match in url_pattern.finditer(source):
+            if any(anchor.start() <= match.start() < anchor.end() for anchor in anchors):
+                continue
+            url, _ = _trim_url_token(match.group(0))
+            if url:
+                found.append(url)
+        return list(dict.fromkeys(found))
+
+    async def _resolve_many(
+        urls: list[str], depth: int, seen: frozenset[str]
+    ) -> list[str]:
+        resolved: list[str] = []
+        for offset in range(0, len(urls), max_parallel):
+            outcomes = await gather(
+                *[
+                    _resolve_url(url, depth, seen)
+                    for url in urls[offset : offset + max_parallel]
+                ]
+            )
+            resolved.extend(url for outcome in outcomes for url in outcome)
+        return list(dict.fromkeys(resolved))
 
     async def _resolve_url(url: str, depth: int, seen: frozenset[str]) -> list[str]:
         if depth >= max_depth or url in seen:
@@ -40,8 +75,9 @@ async def _resolve_links_in_text(text: str, *, drop_unresolved: bool = False) ->
         seen = seen | {url}
         try:
             result = await resolve_link(url)
-        except Exception:
-            return []
+        except Exception as error:
+            LOGGER.warning(f"[search] nested bypass failed for {url}: {error}")
+            return [] if is_excep_link(url) else [url]
 
         if isinstance(result, list):
             branches: list[list[str]] = []
@@ -49,70 +85,82 @@ async def _resolve_links_in_text(text: str, *, drop_unresolved: bool = False) ->
                 if not isinstance(item, str):
                     continue
                 item = item.strip()
+                if item == url:
+                    continue
                 if item.startswith(("http://", "https://")):
                     branches.append(await _resolve_url(item, depth + 1, seen))
-                elif item.startswith("<"):
+                elif _embedded_urls(item):
                     branches.append(await _resolve_html(item, depth + 1, seen))
             resolved = list(dict.fromkeys(url for branch in branches for url in branch))
-            if resolved:
-                return resolved
-            return []
+            return resolved
 
         if isinstance(result, str):
             result = result.strip()
             if result.startswith(("http://", "https://")):
-                return [result]
-            if result.startswith("<") or _re.search(r'href=["\']https?://', result):
+                if result == url:
+                    return [result]
+                return await _resolve_url(result, depth + 1, seen)
+            if _embedded_urls(result):
                 return await _resolve_html(result, depth + 1, seen)
         return []
 
     async def _resolve_html(html: str, depth: int, seen: frozenset[str]) -> list[str]:
-        hrefs = list(dict.fromkeys(
-            _re.findall(r'href=["\'](https?://[^"\']+)["\']', html)
-        ))[:max_links]
-        if not hrefs:
-            return []
-        outcomes = await gather(
-            *[_resolve_url(href, depth, seen) for href in hrefs],
-            return_exceptions=True,
-        )
-        return list(dict.fromkeys(
-            url
-            for outcome in outcomes
-            if isinstance(outcome, list)
-            for url in outcome
-        ))
+        return await _resolve_many(_embedded_urls(html), depth, seen)
 
-    href_pattern = _re.compile(
-        r'(<a\b[^>]*\bhref=["\'])(https?://[^"\']+)(["\'][^>]*>.*?</a>)',
-        _re.IGNORECASE | _re.DOTALL,
-    )
-    hrefs = list(dict.fromkeys(match.group(2) for match in href_pattern.finditer(text)))[
-        :max_links
-    ]
-    if not hrefs:
+    anchors = list(anchor_pattern.finditer(text))
+    urls = _embedded_urls(text)
+    if not urls:
         return text
 
-    outcomes = await gather(
-        *[_resolve_url(href, 0, frozenset()) for href in hrefs],
-        return_exceptions=True,
-    )
+    # Resolve each unique URL once, preserving the original order in the message.
     replacements: dict[str, list[str]] = {}
-    for href, outcome in zip(hrefs, outcomes):
-        if isinstance(outcome, list) and outcome:
-            replacements[href] = outcome
+    pending = list(dict.fromkeys(urls))
+    for offset in range(0, len(pending), max_parallel):
+        batch = pending[offset : offset + max_parallel]
+        batch_outcomes = await gather(
+            *[_resolve_url(url, 0, frozenset()) for url in batch]
+        )
+        replacements.update(zip(batch, batch_outcomes))
 
-    def replace_anchor(match: re.Match[str]) -> str:
-        original_url = match.group(2)
-        resolved_urls = replacements.get(original_url)
+    events: list[tuple[int, int, str, str, str]] = []
+    for match in anchors:
+        events.append((match.start(), match.end(), "anchor", match.group(2), match.group(0)))
+    for match in url_pattern.finditer(text):
+        if any(anchor.start() <= match.start() < anchor.end() for anchor in anchors):
+            continue
+        url, trailing = _trim_url_token(match.group(0))
+        if url:
+            events.append((match.start(), match.end(), "bare", url, trailing))
+
+    output: list[str] = []
+    cursor = 0
+    for start, end, kind, url, original in sorted(events):
+        if start < cursor:
+            continue
+        output.append(text[cursor:start])
+        resolved_urls = replacements.get(url, [])
         if not resolved_urls:
-            if drop_unresolved:
-                return "<i>Nested bypass did not produce a direct link.</i>"
-            return match.group(0)
-        prefix, suffix = match.group(1), match.group(3)
-        return "".join(f"{prefix}{url}{suffix}" for url in resolved_urls)
-
-    return href_pattern.sub(replace_anchor, text)
+            output.append(
+                "<i>Nested bypass did not produce a direct link.</i>"
+                if drop_unresolved
+                else (original if kind == "anchor" else url + original)
+            )
+        elif kind == "anchor":
+            match = anchor_pattern.fullmatch(original)
+            if match is None:
+                output.append(original)
+            else:
+                output.append(
+                    "".join(
+                        f"{match.group(1)}{resolved}{match.group(3)}"
+                        for resolved in resolved_urls
+                    )
+                )
+        else:
+            output.append(" ".join(resolved_urls) + original)
+        cursor = end
+    output.append(text[cursor:])
+    return "".join(output)
 
 
 def _split_title_year(text: str) -> tuple[str, str]:
@@ -199,38 +247,22 @@ async def search_cmd(client, message):
             LOGGER.warning(f"[search] bypass error for {hit.url}: {e}")
             continue
 
-        serialised = _serialise(result)
+        serialised = await _resolve_links_in_text(
+            _serialise(result),
+            drop_unresolved=True,
+        )
+        link_count = len(
+            set(re.findall(r'https?://[^\s<>"\']+', serialised, re.IGNORECASE))
+        )
+        if not link_count:
+            LOGGER.warning(f"[search] no terminal links found for {hit.url}")
+            continue
 
-        if is_excep_link(hit.url):
-            # Resolve any intermediate links (nexdrive, greenmotors, etc.) in the output
-            serialised = await _resolve_links_in_text(serialised)
-            # Count resolved CDN links as download links
-            import re as _re
-            cdn_links = _re.findall(r'href="(https?://(?:video-downloads\.googleusercontent|storage\.googleapis|drive\.google)[^"]+)"', serialised)
-            total_links += len(cdn_links) if cdn_links else _re.findall(r'href="https?://', serialised).__len__()
-            output_parts.append(
-                f"🔗 <b>{hit.site.upper()} — {hit.title[:60]}</b>\n\n"
-                f"{serialised.lstrip()}\n\n"
-            )
-        elif isinstance(result, list):
-            links_text = ""
-            ui = "┖"
-            for idx, link in reversed(list(enumerate(result, 1))):
-                links_text = f"\n{ui} ✅ <b>{idx}x Link:</b> {link}" + links_text
-                ui = "┠"
-            output_parts.append(
-                f"┏ <b>{hit.site.upper()}</b>\n"
-                f"┃ <a href=\"{hit.url}\">{hit.title[:80]}</a>\n"
-                f"┗ <b>Links</b>{links_text}\n\n"
-            )
-            total_links += len(result)
-        else:
-            output_parts.append(
-                f"┏ <b>{hit.site.upper()}</b>\n"
-                f"┃ <a href=\"{hit.url}\">{hit.title[:80]}</a>\n"
-                f"┗ ✅ <b>Link:</b> {serialised}\n\n"
-            )
-            total_links += 1
+        output_parts.append(
+            f"🔗 <b>{hit.site.upper()} — {hit.title[:60]}</b>\n\n"
+            f"{serialised.lstrip()}\n\n"
+        )
+        total_links += link_count
 
     elapsed = time() - start
 

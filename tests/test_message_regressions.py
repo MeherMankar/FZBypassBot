@@ -926,6 +926,66 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("m4ulinks.test", result)
         self.assertIn("Nested bypass did not produce a direct link.", result)
 
+    async def test_search_nested_bypass_resolves_bare_links_and_preserves_direct_urls(self):
+        from VexoraBypassBot.handlers.search import _resolve_links_in_text
+
+        async def fake_resolve(url: str, onlylink: bool = False):
+            if "m4ulinks.test" in url:
+                return "https://hubcloud.test/file/1"
+            if "hubcloud.test" in url:
+                return "https://cdn.example/Movie.720p.mkv"
+            raise RuntimeError("Direct URL has no resolver")
+
+        with patch(
+            "VexoraBypassBot.handlers.search.resolve_link",
+            new=fake_resolve,
+        ):
+            result = await _resolve_links_in_text(
+                "https://m4ulinks.test/number/123\n"
+                "https://cdn.example/existing-direct.mkv",
+                drop_unresolved=True,
+            )
+
+        self.assertIn("https://cdn.example/Movie.720p.mkv", result)
+        self.assertIn("https://cdn.example/existing-direct.mkv", result)
+        self.assertNotIn("m4ulinks.test", result)
+        self.assertNotIn("hubcloud.test", result)
+
+    async def test_search_command_nested_bypasses_every_result_type(self):
+        from types import SimpleNamespace
+        from VexoraBypassBot.handlers import search as search_module
+
+        async def fake_resolve(url: str, onlylink: bool = False):
+            if "index.test" in url:
+                return ["https://m4ulinks.test/number/123"]
+            if "m4ulinks.test" in url:
+                return "https://hubcloud.test/file/1"
+            if "hubcloud.test" in url:
+                return "https://cdn.example/Movie.720p.mkv"
+            raise RuntimeError("No resolver for terminal link")
+
+        wait_message = SimpleNamespace(edit=AsyncMock(), delete=AsyncMock())
+        message = SimpleNamespace(
+            text="/search Sample Movie",
+            reply=AsyncMock(side_effect=[wait_message, SimpleNamespace()]),
+        )
+        hit = SimpleNamespace(
+            url="https://index.test/movie",
+            title="Sample Movie",
+            site="index",
+            year="",
+        )
+        with (
+            patch.object(search_module, "search_all_sites", new=AsyncMock(return_value=[hit])),
+            patch.object(search_module, "resolve_link", new=fake_resolve),
+        ):
+            await search_module.search_cmd(None, message)
+
+        sent = message.reply.await_args_list[-1].args[0]
+        self.assertIn("https://cdn.example/Movie.720p.mkv", sent)
+        self.assertNotIn("m4ulinks.test", sent)
+        self.assertNotIn("hubcloud.test", sent)
+
     async def test_telegram_invites_are_not_counted_as_bypass_links(self):
         entity = SimpleNamespace(type=MessageEntityType.URL, offset=0, length=30)
         message = SimpleNamespace(
