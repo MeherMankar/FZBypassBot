@@ -35,6 +35,8 @@ from VexoraBypassBot.bypass.scrape import (
     gettolink,
     hindianimeszone,
 )
+from VexoraBypassBot.bypass.scrapers.movies4u import movies4u
+from VexoraBypassBot.bypass.scrapers.m4ulinks import m4ulinks
 from VexoraBypassBot.bypass.dlinks import gdflix
 from VexoraBypassBot.bypass.ddl_sites.gdflix import gdflix as provider_gdflix
 from VexoraBypassBot.bypass.hosters.mediafire import mediafire as provider_mediafire
@@ -850,6 +852,55 @@ class TestHindiAnimesZoneResolver(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(next_proxy.call_count, 2)
         first_session.close.assert_called_once()
         second_session.close.assert_called_once()
+
+
+class TestMovies4uResolver(unittest.IsolatedAsyncioTestCase):
+    async def test_preserves_quality_and_language_groups(self):
+        response = SimpleNamespace(
+            status_code=200,
+            text=(
+                "<html><head><title>Example Film | Movies4u</title></head><body>"
+                "<article><h2>Download Links</h2>"
+                "<h4>Hindi + English | 480p</h4>"
+                '<a href="https://dummy.example/hindi-480">Download Links</a>'
+                "<h4>English | 720p</h4>"
+                '<a href="https://dummy.example/english-720">Download Links</a>'
+                "</article></body></html>"
+            ),
+        )
+        with patch(
+            "VexoraBypassBot.bypass.scrapers.movies4u.cf.get",
+            new=AsyncMock(return_value=response),
+        ) as get:
+            result = await movies4u("https://new12.movies4u.garden/movie/example")
+
+        self.assertIn("<b>Hindi + English | 480p</b>", result)
+        self.assertIn("<b>English | 720p</b>", result)
+        self.assertIn("https://dummy.example/hindi-480", result)
+        self.assertIn("https://dummy.example/english-720", result)
+        get.assert_awaited_once()
+
+
+class TestM4ULinksResolver(unittest.IsolatedAsyncioTestCase):
+    async def test_extracts_external_download_links(self):
+        response = SimpleNamespace(
+            status_code=200,
+            text=(
+                "<html><head><title>Dummy Movie – Movies4u</title></head><body>"
+                '<a href="https://dummy-links.example/one">Server One</a>'
+                '<a href="https://dummy-links.example/two">Server Two</a>'
+                "</body></html>"
+            ),
+        )
+        with patch(
+            "VexoraBypassBot.bypass.scrapers.m4ulinks.cf.get",
+            new=AsyncMock(return_value=response),
+        ):
+            result = await m4ulinks("https://ddl.dudux.lol/")
+
+        self.assertIn("<b>🎬 Dummy Movie</b>", result)
+        self.assertIn("https://dummy-links.example/one", result)
+        self.assertIn("https://dummy-links.example/two", result)
 
 
 class TestExtraFlixResolver(unittest.IsolatedAsyncioTestCase):

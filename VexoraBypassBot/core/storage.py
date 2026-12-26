@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import shutil
+import time
 from pathlib import Path
 from typing import Any
 
@@ -55,9 +57,29 @@ def connect_database(sqlite_path: Path | None = None) -> Any:
 
         return psycopg.connect(database_url, row_factory=dict_row)
 
-    connection = sqlite3.connect(
-        sqlite_path or get_database_path(),
-        check_same_thread=False,
-    )
+    path = sqlite_path or get_database_path()
+    connection = sqlite3.connect(path, check_same_thread=False, timeout=30)
     connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA busy_timeout = 30000")
+    connection.execute("PRAGMA foreign_keys = ON")
+    try:
+        quick_check = connection.execute("PRAGMA quick_check").fetchone()
+        if quick_check and str(quick_check[0]).lower() != "ok":
+            raise sqlite3.DatabaseError(f"SQLite quick_check failed: {quick_check[0]}")
+    except sqlite3.DatabaseError:
+        connection.close()
+        backup = path.with_name(
+            f"{path.name}.corrupt-{int(time.time())}.bak"
+        )
+        if path.exists():
+            shutil.copy2(path, backup)
+            path.unlink()
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{path}{suffix}")
+            if sidecar.exists():
+                sidecar.unlink()
+        connection = sqlite3.connect(path, check_same_thread=False, timeout=30)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 30000")
+        connection.execute("PRAGMA foreign_keys = ON")
     return connection

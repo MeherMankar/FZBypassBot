@@ -96,6 +96,8 @@ def _read_body(handler: BaseHTTPRequestHandler) -> dict | None:
     length = int(handler.headers.get("Content-Length", 0))
     if length == 0:
         return {}
+    if length > 1024 * 1024:
+        return None
     try:
         raw = handler.rfile.read(length)
         return json.loads(raw)
@@ -129,6 +131,39 @@ def _serialise(result: Any) -> str:
         # List of URLs (e.g. terabox multi-file) — join with newlines
         return "\n".join(str(r) for r in result)
     return str(result)
+
+
+def _resolver_error(exc: Exception) -> dict:
+    """Create a machine-readable resolver error while keeping backward-compatible text."""
+    from VexoraBypassBot.core.resolver_queue import ResolverQueueFull
+    from VexoraBypassBot.core.exceptions import DDLException, ResolverStepError
+
+    if isinstance(exc, ResolverQueueFull):
+        return {
+            "code": "resolver_busy",
+            "message": str(exc),
+            "retryable": True,
+        }
+    if isinstance(exc, ResolverStepError):
+        return {
+            "code": "resolver_step_failed",
+            "message": str(exc),
+            "retryable": True,
+            "resolver": exc.resolver,
+            "step": exc.step,
+            "detail": exc.detail,
+        }
+    if isinstance(exc, DDLException):
+        return {
+            "code": "resolver_failed",
+            "message": str(exc),
+            "retryable": True,
+        }
+    return {
+        "code": "internal_error",
+        "message": str(exc),
+        "retryable": False,
+    }
 
 
 def _extract_labelled_links(raw_html: str) -> list[dict]:
@@ -314,19 +349,18 @@ def _resolve_labelled_links(
     if not to_resolve:
         return result
 
-    resolved_urls = _resolve_links(
-        [item["url"] for item in to_resolve],
-        loop,
-    )
+    resolved_count = 0
+    for item in to_resolve:
+        resolved_urls = _resolve_links([item["url"]], loop)
+        if resolved_urls:
+            resolved_count += len(resolved_urls)
+            for resolved_url in resolved_urls:
+                if resolved_url not in seen_urls:
+                    seen_urls.add(resolved_url)
+                    result.append({"url": resolved_url, "label": item["label"]})
 
-    for resolved_url in resolved_urls:
-        if resolved_url not in seen_urls:
-            seen_urls.add(resolved_url)
-            label = to_resolve[0]["label"] if len(to_resolve) == 1 else ""
-            result.append({"url": resolved_url, "label": label})
-
-    # Keep unresolved intermediate URLs only as a fallback if no nested result was found.
-    if not resolved_urls:
+    # Keep unresolved intermediate URLs only as a fallback for the whole result.
+    if resolved_count == 0:
         for item in to_resolve:
             if item["url"] not in seen_urls:
                 seen_urls.add(item["url"])
@@ -455,14 +489,20 @@ class ApiHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 from VexoraBypassBot.core.resolver_queue import ResolverQueueFull
                 if isinstance(e, ResolverQueueFull):
+                    detail = _resolver_error(e)
                     _json_response(
                         self,
                         429,
-                        {"ok": False, "error": str(e)},
+                        {"ok": False, "error": str(e), "error_detail": detail},
                         headers={"Retry-After": "5"},
                     )
                     return
-                _json_response(self, 500, {"ok": False, "error": str(e)})
+                detail = _resolver_error(e)
+                _json_response(self, 500, {
+                    "ok": False,
+                    "error": str(e),
+                    "error_detail": detail,
+                })
             return
 
         # ── POST /bypass/batch ────────────────────────────────────────────────
@@ -489,13 +529,24 @@ class ApiHandler(BaseHTTPRequestHandler):
             try:
                 outcomes = future.result(timeout=120)
             except Exception as e:
-                _json_response(self, 500, {"ok": False, "error": str(e)})
+                detail = _resolver_error(e)
+                _json_response(self, 500, {
+                    "ok": False,
+                    "error": str(e),
+                    "error_detail": detail,
+                })
                 return
 
             results = []
             for url, outcome in zip(urls, outcomes):
                 if isinstance(outcome, Exception):
-                    results.append({"url": url, "ok": False, "error": str(outcome)})
+                    detail = _resolver_error(outcome)
+                    results.append({
+                        "url": url,
+                        "ok": False,
+                        "error": str(outcome),
+                        "error_detail": detail,
+                    })
                 else:
                     results.append({"url": url, "ok": True, "result": _serialise(outcome)})
 
@@ -553,7 +604,12 @@ class ApiHandler(BaseHTTPRequestHandler):
             try:
                 outcomes = future.result(timeout=90)
             except Exception as e:
-                _json_response(self, 500, {"ok": False, "error": str(e)})
+                detail = _resolver_error(e)
+                _json_response(self, 500, {
+                    "ok": False,
+                    "error": str(e),
+                    "error_detail": detail,
+                })
                 return
 
             results = []
@@ -602,7 +658,11 @@ class ApiHandler(BaseHTTPRequestHandler):
                 _json_response(self, 400, {"ok": False, "error": "Missing 'title' field"})
                 return
             year = str(body.get("year", "")).strip()
-            max_hits = min(int(body.get("max_hits", 5)), 10)
+            try:
+                max_hits = max(1, min(int(body.get("max_hits", 5)), 10))
+            except (TypeError, ValueError):
+                _json_response(self, 400, {"ok": False, "error": "Invalid 'max_hits' field"})
+                return
 
             from VexoraBypassBot.bypass.site_search import search_all_sites
 
@@ -613,7 +673,12 @@ class ApiHandler(BaseHTTPRequestHandler):
             try:
                 hits = future.result(timeout=45)
             except Exception as e:
-                _json_response(self, 500, {"ok": False, "error": str(e)})
+                detail = _resolver_error(e)
+                _json_response(self, 500, {
+                    "ok": False,
+                    "error": str(e),
+                    "error_detail": detail,
+                })
                 return
 
             _json_response(self, 200, {
@@ -632,7 +697,11 @@ class ApiHandler(BaseHTTPRequestHandler):
                 _json_response(self, 400, {"ok": False, "error": "Missing 'title' field"})
                 return
             year = str(body.get("year", "")).strip()
-            max_hits = min(int(body.get("max_hits", 20)), 30)
+            try:
+                max_hits = max(1, min(int(body.get("max_hits", 20)), 30))
+            except (TypeError, ValueError):
+                _json_response(self, 400, {"ok": False, "error": "Invalid 'max_hits' field"})
+                return
 
             from VexoraBypassBot.bypass.site_search import search_all_sites
             from VexoraBypassBot.core.resolver_queue import (
@@ -648,7 +717,12 @@ class ApiHandler(BaseHTTPRequestHandler):
             try:
                 hits = search_future.result(timeout=50)
             except Exception as e:
-                _json_response(self, 500, {"ok": False, "error": f"Search failed: {e}"})
+                detail = _resolver_error(e)
+                _json_response(self, 500, {
+                    "ok": False,
+                    "error": f"Search failed: {e}",
+                    "error_detail": detail,
+                })
                 return
 
             if not hits:
@@ -670,13 +744,19 @@ class ApiHandler(BaseHTTPRequestHandler):
             try:
                 bypass_results = bypass_future.result(timeout=180)
             except Exception as e:
-                _json_response(self, 500, {"ok": False, "error": f"Bypass failed: {e}"})
+                detail = _resolver_error(e)
+                _json_response(self, 500, {
+                    "ok": False,
+                    "error": f"Bypass failed: {e}",
+                    "error_detail": detail,
+                })
                 return
 
             # Step 3: return labelled intermediate hub URLs for client-side resolution
             output = []
             for hit, bypass_result in zip(hits, bypass_results):
                 if isinstance(bypass_result, Exception):
+                    detail = _resolver_error(bypass_result)
                     output.append({
                         "site": hit.site,
                         "page_url": hit.url,
@@ -684,6 +764,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                         "year": hit.year,
                         "ok": False,
                         "error": str(bypass_result),
+                        "error_detail": detail,
                         "links": [],
                     })
                 else:

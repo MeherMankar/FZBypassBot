@@ -20,6 +20,7 @@ UPSTREAM_REPO/UPSTREAM_BRANCH, which is what the original script did.
 """
 import os
 import subprocess
+from pathlib import Path
 from logging import (
     StreamHandler,
     INFO,
@@ -49,9 +50,13 @@ def _conf(key: str, default: str = "") -> str:
 
 UPSTREAM_REPO   = _conf("UPSTREAM_REPO",   "https://github.com/MeherMankar/VexoraBypassBot")
 UPSTREAM_BRANCH = _conf("UPSTREAM_BRANCH", "main")
+ALLOW_SELF_UPDATE = _conf("ALLOW_SELF_UPDATE", "").strip().lower() in {"1", "true", "yes", "on"}
 
 if not UPSTREAM_REPO:
     log_error("UPSTREAM_REPO is not set — skipping update")
+elif Path("/app/.dockerenv").exists() and not ALLOW_SELF_UPDATE:
+    info = log_info
+    info("Container deployment detected; self-update skipped (set ALLOW_SELF_UPDATE=true to enable)")
 else:
     def _run(*args: str) -> subprocess.CompletedProcess:
         """Run a git command with shell=False and return the result."""

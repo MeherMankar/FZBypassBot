@@ -6,6 +6,11 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
+# API/storage modules read database configuration at import time.
+# Keep this suite on SQLite unless a test explicitly patches PostgreSQL.
+os.environ["DATABASE_URL"] = ""
+os.environ["NEON_DATABASE_URL"] = ""
+
 from VexoraBypassBot.core import api_keys
 from VexoraBypassBot.core import site_watcher
 from VexoraBypassBot.core.storage import (
@@ -18,6 +23,28 @@ from VexoraBypassBot.core.storage import (
 
 
 class TestDatabasePath(unittest.TestCase):
+    def test_corrupt_sqlite_is_backed_up_and_recreated(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "corrupt.db"
+            database_path.write_text("not a sqlite database", encoding="utf-8")
+
+            with patch.dict(os.environ, {"DATABASE_URL": "", "NEON_DATABASE_URL": ""}):
+                connection = connect_database(database_path)
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS recovery_test (id INTEGER)"
+                )
+                connection.commit()
+                connection.close()
+
+            backups = list(database_path.parent.glob("corrupt.db.corrupt-*.bak"))
+            self.assertEqual(len(backups), 1)
+            self.assertTrue(database_path.exists())
+            with closing(sqlite3.connect(database_path)) as connection:
+                result = connection.execute(
+                    "SELECT name FROM sqlite_master WHERE name='recovery_test'"
+                ).fetchone()
+            self.assertIsNotNone(result)
+
     def test_default_path_does_not_depend_on_working_directory(self):
         with tempfile.TemporaryDirectory() as working_directory:
             original_directory = Path.cwd()

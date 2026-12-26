@@ -704,6 +704,53 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(resolved, ["https://cdn.example/file.mp4"])
 
+    def test_api_nested_resolver_preserves_matching_label(self):
+        from VexoraBypassBot.api import _resolve_labelled_links
+
+        loop = new_event_loop()
+        thread = threading.Thread(target=loop.run_forever, daemon=True)
+        thread.start()
+
+        async def fake_resolve(url: str, onlylink: bool = False):
+            if "hubcloud.test" in url:
+                return "https://cdn.example/720p.mp4"
+            return url
+
+        try:
+            with patch(
+                "VexoraBypassBot.core.resolver_queue.resolve_link",
+                new=fake_resolve,
+            ):
+                resolved = _resolve_labelled_links(
+                    [{"url": "https://hubcloud.test/file/720", "label": "720p"}],
+                    loop,
+                )
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(timeout=5)
+            loop.close()
+
+        self.assertEqual(
+            resolved,
+            [{"url": "https://cdn.example/720p.mp4", "label": "720p"}],
+        )
+
+    def test_api_resolver_error_is_structured(self):
+        from VexoraBypassBot.api import _resolver_error
+        from VexoraBypassBot.core.exceptions import ResolverStepError
+        from VexoraBypassBot.core.resolver_queue import ResolverQueueFull
+
+        busy = _resolver_error(ResolverQueueFull())
+        failed = _resolver_error(
+            ResolverStepError("HubCloud", "fetch", "HTTP 503")
+        )
+
+        self.assertEqual(busy["code"], "resolver_busy")
+        self.assertTrue(busy["retryable"])
+        self.assertEqual(failed["code"], "resolver_step_failed")
+        self.assertEqual(failed["resolver"], "HubCloud")
+        self.assertEqual(failed["step"], "fetch")
+
     async def test_telegram_invites_are_not_counted_as_bypass_links(self):
         entity = SimpleNamespace(type=MessageEntityType.URL, offset=0, length=30)
         message = SimpleNamespace(

@@ -347,6 +347,7 @@ Copy `sample_config.env` → `config.env` and fill in:
 | `WEBSHARE_REFRESH_INTERVAL` | ➖ | Webshare proxy cache refresh interval in seconds, default `1800` |
 | `UPSTREAM_REPO` | ➖ | Fork URL for auto-update |
 | `UPSTREAM_BRANCH` | ➖ | Branch for auto-update, default `main` |
+| `ALLOW_SELF_UPDATE` | ➖ | Allow runtime git reset inside containers, default `false` |
 | `GOFILE_WT_SALT` | ➖ | Override gofile.io websiteToken salt if rotated |
 
 ---
