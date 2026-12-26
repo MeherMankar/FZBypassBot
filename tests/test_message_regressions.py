@@ -185,6 +185,45 @@ class TestMessageRegressionCases(unittest.IsolatedAsyncioTestCase):
             wait_message.edit.await_args.args[0],
         )
 
+    async def test_bypass_timeout_replaces_processing_message_with_error(self):
+        link = "https://new12.movies4u.garden/test-page"
+        text = f"/bypass {link}"
+        entity = SimpleNamespace(
+            type=MessageEntityType.URL,
+            offset=text.index(link),
+            length=len(link),
+        )
+        wait_message = SimpleNamespace(edit=AsyncMock(), delete=AsyncMock())
+        message = SimpleNamespace(
+            reply_to_message=None,
+            text=text,
+            caption=None,
+            entities=[entity],
+            caption_entities=None,
+            reply=AsyncMock(return_value=wait_message),
+            from_user=SimpleNamespace(mention="Contributor", id=7),
+        )
+
+        async def never_resolve(url: str):
+            await sleep(10)
+
+        with (
+            patch.object(Config, "AUTO_BYPASS", False),
+            patch(
+                "VexoraBypassBot.handlers.bypass._LINK_RESOLUTION_TIMEOUT",
+                0.01,
+            ),
+            patch(
+                "VexoraBypassBot.handlers.bypass.resolve_link",
+                new=never_resolve,
+            ),
+        ):
+            await bypass_check(None, message)
+
+        final_text = wait_message.edit.await_args.args[0]
+        self.assertIn("Resolution timed out after 0.01 seconds.", final_text)
+        self.assertNotIn("Processing your link", final_text)
+
     async def test_resolved_passthrough_link_is_on_own_line(self):
         link = "https://filebee.xyz/file/6ac6351169b577b115c59b38"
         text = f"/bypass {link}"

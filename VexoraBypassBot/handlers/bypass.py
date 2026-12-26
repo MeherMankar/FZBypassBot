@@ -1,5 +1,5 @@
 from time import time
-from asyncio import create_task, gather, sleep as asleep
+from asyncio import create_task, gather, sleep as asleep, wait, wait_for
 from urllib.parse import urlparse as _urlparse
 from wzgram.filters import user
 from wzgram.types import (
@@ -23,6 +23,8 @@ _SKIP_DOMAINS = (
     "is1-ssl.mzstatic.com", "m.media-amazon.com",
     "t.me", "telegram.me", "telegram.dog",
 )
+_LINK_RESOLUTION_TIMEOUT = 180
+_PROGRESS_UPDATE_INTERVAL = 20
 
 
 def extract_inline_link(query_text: str) -> str | None:
@@ -30,6 +32,30 @@ def extract_inline_link(query_text: str) -> str | None:
     if command.casefold() != "!bp" or not separator:
         return None
     return link.strip() or None
+
+
+async def _resolve_link_chain(link: str) -> str | list | None:
+    """Resolve a submitted link and recursively process scraper HTML output."""
+    result = await resolve_link(link)
+    if (
+        isinstance(result, str)
+        and "<a" in result.lower()
+        and "href=" in result.lower()
+    ):
+        return await _resolve_links_in_text(result, drop_unresolved=True)
+    return result
+
+
+async def _resolve_link_with_timeout(link: str) -> str | list | None:
+    try:
+        return await wait_for(
+            _resolve_link_chain(link),
+            timeout=_LINK_RESOLUTION_TIMEOUT,
+        )
+    except TimeoutError as error:
+        raise TimeoutError(
+            f"Resolution timed out after {_LINK_RESOLUTION_TIMEOUT} seconds."
+        ) from error
 
 
 @Bypass.on_message(BypassFilter & (user(Config.OWNER_ID) | AuthChatsTopics))
@@ -64,26 +90,32 @@ async def bypass_check(client, message):
             if not any(s in host for s in _SKIP_DOMAINS):
                 no += 1
                 tlinks.append(link)
-                atasks.append(create_task(resolve_link(link)))
+                atasks.append(create_task(_resolve_link_with_timeout(link)))
             link = ""
 
+    pending_tasks = set(atasks)
+    while pending_tasks:
+        _, pending_tasks = await wait(
+            pending_tasks,
+            timeout=_PROGRESS_UPDATE_INTERVAL,
+        )
+        if pending_tasks:
+            elapsed = int(time() - start)
+            await wait_msg.edit(
+                f"⏳ <b>Still processing your link...</b> "
+                f"<i>{elapsed}s elapsed; each link is limited to "
+                f"{_LINK_RESOLUTION_TIMEOUT}s.</i>",
+                disable_web_page_preview=True,
+            )
     completed_tasks = await gather(*atasks, return_exceptions=True)
 
     parse_data = []
     pack_messages = []  # GDFlix pack items sent as separate messages
     for result, link in zip(completed_tasks, tlinks):
-        if (
-            not isinstance(result, Exception)
-            and isinstance(result, str)
-            and "<a" in result.lower()
-            and "href=" in result.lower()
-        ):
-            result = await _resolve_links_in_text(result, drop_unresolved=True)
-
         if result is None:
             no -= 1  # skipped silently by checker
             continue
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
             bp_link = f"\n┖ ⚠️ <b>Error:</b> {result}"
         elif is_excep_link(link):
             bp_link = result
